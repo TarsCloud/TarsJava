@@ -54,7 +54,20 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
     }
 
     public TarsServantRequest() {
-        super(INVOKE_REQUEST_ID.incrementAndGet());
+        super(nextRequestId());
+    }
+
+    /**
+     * Generate a non-zero request ID ({@code 0} is reserved for server-initiated push packets).
+     */
+    public static int nextRequestId() {
+        while (true) {
+            int cur = INVOKE_REQUEST_ID.get();
+            int next = (cur >= Integer.MAX_VALUE - 1 || cur < 0) ? 1 : cur + 1;
+            if (INVOKE_REQUEST_ID.compareAndSet(cur, next) && next != 0) {
+                return next;
+            }
+        }
     }
 
     public TarsInputStream getInputStream() {
@@ -159,7 +172,7 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
     }
 
     public boolean isAsync() {
-        return TarsHelper.isAsync(methodInfo.getMethodName());
+        return methodInfo != null && TarsHelper.isAsync(methodInfo.getMethodName());
     }
 
     public String getCharsetName() {

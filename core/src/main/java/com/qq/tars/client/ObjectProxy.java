@@ -16,6 +16,7 @@
 
 package com.qq.tars.client;
 
+import com.qq.tars.client.push.PushCallback;
 import com.qq.tars.client.support.ServantCacheManager;
 import com.qq.tars.client.util.ParseTools;
 import com.qq.tars.common.support.ScheduledExecutorManager;
@@ -29,6 +30,7 @@ import com.qq.tars.rpc.common.Url;
 import com.qq.tars.rpc.common.exc.NoInvokerException;
 import com.qq.tars.rpc.exc.ClientException;
 import com.qq.tars.rpc.exc.NoConnectionException;
+import com.qq.tars.rpc.exc.TarsException;
 import com.qq.tars.support.log.LoggerFactory;
 import com.qq.tars.support.stat.InvokeStatHelper;
 
@@ -54,6 +56,7 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
 
     private LoadBalance loadBalancer;
     private ProtocolInvoker<T> protocolInvoker;
+    private volatile PushCallback pushCallback;
     private ScheduledFuture<?> statReportFuture;
     private ScheduledFuture<?> queryRefreshFuture;
 
@@ -73,41 +76,96 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
     }
 
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        String methodName = method.getName();
-        Class<?>[] parameterTypes = method.getParameterTypes();
-
-        InvokeContext context = protocolInvoker.createContext(proxy, method, args);
         try {
-            if ("toString".equals(methodName) && parameterTypes.length == 0) {
-                return this.toString();
-            } else if ("hashCode".equals(methodName) && parameterTypes.length == 0) {
-                return this.hashCode();
-            } else if ("equals".equals(methodName) && parameterTypes.length == 1) {
-                return this.equals(args[0]);
-            } else if ("getObjectName".equals(methodName) && parameterTypes.length == 0) {
-                return this.getObjectName();
-            } else if ("getApi".equals(methodName) && parameterTypes.length == 0) {
-                return this.getApi();
-            } else if ("getConfig".equals(methodName) && parameterTypes.length == 0) {
-                return this.getConfig();
-            } else if ("destroy".equals(methodName) && parameterTypes.length == 0) {
-                this.destroy();
-                return null;
-            } else if ("refresh".equals(methodName) && parameterTypes.length == 0) {
-                this.refresh();
-                return null;
+            switch (method.getName()) {
+                case "toString":
+                    if (method.getParameterCount() == 0) {
+                        return this.toString();
+                    }
+                    break;
+                case "hashCode":
+                    if (method.getParameterCount() == 0) {
+                        return this.hashCode();
+                    }
+                    break;
+                case "equals":
+                    if (method.getParameterCount() == 1) {
+                        return this.equals(args[0]);
+                    }
+                    break;
+                case "getObjectName":
+                    if (method.getParameterCount() == 0) {
+                        return this.getObjectName();
+                    }
+                    break;
+                case "getApi":
+                    if (method.getParameterCount() == 0) {
+                        return this.getApi();
+                    }
+                    break;
+                case "getConfig":
+                    if (method.getParameterCount() == 0) {
+                        return this.getConfig();
+                    }
+                    break;
+                case "destroy":
+                    if (method.getParameterCount() == 0) {
+                        this.destroy();
+                        return null;
+                    }
+                    break;
+                case "refresh":
+                    if (method.getParameterCount() == 0) {
+                        this.refresh();
+                        return null;
+                    }
+                    break;
+                case "setPushCallback": {
+                    int paramCount = method.getParameterCount();
+                    if (paramCount == 1) {
+                        Class<?>[] parameterTypes = method.getParameterTypes();
+                        if (PushCallback.class.isAssignableFrom(parameterTypes[0])) {
+                            this.setPushCallback((PushCallback) args[0]);
+                            return null;
+                        }
+                    } else if (paramCount == 2) {
+                        Class<?>[] parameterTypes = method.getParameterTypes();
+                        if (PushCallback.class.isAssignableFrom(parameterTypes[0])
+                                && (parameterTypes[1] == long.class || parameterTypes[1] == Long.class)) {
+                            this.setPushCallback((PushCallback) args[0], ((Number) args[1]).longValue());
+                            return null;
+                        }
+                    }
+                    break;
+                }
+                case "getPushCallback":
+                    if (method.getParameterCount() == 0) {
+                        return this.getPushCallback();
+                    }
+                    break;
+                case "updateEndpoints":
+                    if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == String.class) {
+                        this.updateEndpoints((String) args[0]);
+                        return null;
+                    }
+                    break;
+                default:
+                    break;
             }
 
+            InvokeContext context = protocolInvoker.createContext(proxy, method, args);
             Invoker invoker = loadBalancer.select(context);
             return invoker.invoke(context);
         } catch (Throwable e) {
-            e.printStackTrace();
             if (logger.isLoggable(Level.FINE)) {
                 logger.log(Level.FINE, servantProxyConfig.getSimpleObjectName() + " error occurred on invoke|"
                         + e.getLocalizedMessage(), e);
             }
             if (e instanceof NoInvokerException) {
                 throw new NoConnectionException(servantProxyConfig.getSimpleObjectName(), e.getLocalizedMessage(), e);
+            }
+            if (e instanceof TarsException) {
+                throw e;
             }
             throw new ClientException(servantProxyConfig.getSimpleObjectName(), e.getLocalizedMessage(), e);
         }
@@ -144,6 +202,34 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
 
     public ServantProxyConfig getConfig() {
         return servantProxyConfig;
+    }
+
+    @Override
+    public void setPushCallback(PushCallback callback) {
+        this.pushCallback = callback;
+        this.protocolInvoker.setPushCallback(callback);
+    }
+
+    @Override
+    public void setPushCallback(PushCallback callback, long keepAliveIntervalMs) {
+        this.pushCallback = callback;
+        this.protocolInvoker.setPushCallback(callback, keepAliveIntervalMs);
+    }
+
+    @Override
+    public PushCallback getPushCallback() {
+        return this.pushCallback;
+    }
+
+    @Override
+    public void updateEndpoints(String objectNameWithEndpoints) {
+        if (StringUtils.isEmpty(objectNameWithEndpoints)) {
+            throw new IllegalArgumentException("objectNameWithEndpoints must not be empty");
+        }
+        synchronized (refreshLock) {
+            servantProxyConfig.setObjectName(objectNameWithEndpoints);
+            refresh();
+        }
     }
 
     private void initialize() {

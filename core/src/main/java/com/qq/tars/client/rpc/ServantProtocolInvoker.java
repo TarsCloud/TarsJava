@@ -17,6 +17,7 @@
 package com.qq.tars.client.rpc;
 
 import com.qq.tars.client.ServantProxyConfig;
+import com.qq.tars.client.push.PushCallback;
 import com.qq.tars.client.util.ParseTools;
 import com.qq.tars.common.support.ScheduledExecutorManager;
 import com.qq.tars.common.util.Constants;
@@ -39,6 +40,8 @@ public abstract class ServantProtocolInvoker<T> implements ProtocolInvoker<T> {
     protected final Class<T> api;
     protected final ServantProxyConfig servantProxyConfig;
     protected volatile ConcurrentHashSet<Invoker<T>> allInvoker = new ConcurrentHashSet<>();
+    protected volatile PushCallback pushCallback;
+    protected volatile long keepAliveIntervalMs = Constants.DEFAULT_PUSH_KEEPALIVE_INTERVAL_MS;
 
 
     public ServantProtocolInvoker(Class<T> api, ServantProxyConfig config) {
@@ -51,6 +54,24 @@ public abstract class ServantProtocolInvoker<T> implements ProtocolInvoker<T> {
 
     public Collection<Invoker<T>> getInvokers() {
         return Collections.unmodifiableCollection(allInvoker);
+    }
+
+    @Override
+    public void setPushCallback(PushCallback callback) {
+        setPushCallback(callback, this.keepAliveIntervalMs);
+    }
+
+    @Override
+    public void setPushCallback(PushCallback callback, long keepAliveIntervalMs) {
+        this.pushCallback = callback;
+        if (keepAliveIntervalMs > 0) {
+            this.keepAliveIntervalMs = keepAliveIntervalMs;
+        }
+        for (Invoker<T> invoker : allInvoker) {
+            if (invoker != null) {
+                invoker.setPushCallback(callback, this.keepAliveIntervalMs);
+            }
+        }
     }
 
     public void destroy() {
@@ -76,9 +97,16 @@ public abstract class ServantProtocolInvoker<T> implements ProtocolInvoker<T> {
             }
         }
 
+        if (!brokenInvokers.isEmpty()) {
+            allInvoker.removeAll(brokenInvokers);
+        }
         addInvokers(newUrls);
-        // only destroy broken invokers
-        ScheduledExecutorManager.getInstance().schedule(() -> destroy(brokenInvokers), Math.max(servantProxyConfig.getAsyncTimeout(), servantProxyConfig.getSyncTimeout()), TimeUnit.MILLISECONDS);
+        // close removed invokers gracefully after in-flight requests drain
+        if (!brokenInvokers.isEmpty()) {
+            ScheduledExecutorManager.getInstance().schedule(() -> destroy(brokenInvokers),
+                    Math.max(servantProxyConfig.getAsyncTimeout(), servantProxyConfig.getSyncTimeout()),
+                    TimeUnit.MILLISECONDS);
+        }
     }
 
     protected RPCClient[] getClients(Url url) {
@@ -124,7 +152,12 @@ public abstract class ServantProtocolInvoker<T> implements ProtocolInvoker<T> {
                 boolean active = url.getParameter(Constants.TARS_CLIENT_ACTIVE, false);
                 if (active) {
                     logger.log(Level.INFO, "try to init invoker|active={0} |{1}", new Object[]{active, url.toIdentityString()});
-                    invokers.add(create(api, url));
+                    Invoker<T> invoker = create(api, url);
+                    PushCallback cb = this.pushCallback;
+                    if (cb != null) {
+                        invoker.setPushCallback(cb, this.keepAliveIntervalMs);
+                    }
+                    invokers.add(invoker);
                 } else {
                     logger.log(Level.INFO, "inactive invoker can't to init|active={0}|{1}", new Object[]{active, url.toIdentityString()});
                 }

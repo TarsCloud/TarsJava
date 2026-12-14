@@ -16,6 +16,8 @@
 
 package com.qq.tars.rpc.common;
 
+import com.qq.tars.client.push.PushCallback;
+
 import java.lang.reflect.Method;
 import java.util.Collection;
 
@@ -26,6 +28,13 @@ public interface ProtocolInvoker<T> {
     Invoker<T> create(Class<T> api, Url url) throws Exception;
 
     Collection<Invoker<T>> getInvokers();
+
+    default void setPushCallback(PushCallback callback) {
+    }
+
+    default void setPushCallback(PushCallback callback, long keepAliveIntervalMs) {
+        setPushCallback(callback);
+    }
 
     void refresh();
 

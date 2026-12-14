@@ -17,6 +17,9 @@
 package com.qq.tars.client.rpc;
 
 import com.qq.tars.client.ServantProxyConfig;
+import com.qq.tars.client.cluster.ServantInvokerAliveChecker;
+import com.qq.tars.client.cluster.ServantInvokerAliveStat;
+import com.qq.tars.client.push.PushCallback;
 import com.qq.tars.rpc.common.InvokeContext;
 import com.qq.tars.rpc.common.Url;
 import com.qq.tars.rpc.common.support.AbstractInvoker;
@@ -35,6 +38,7 @@ public abstract class ServantInvoker<T> extends AbstractInvoker<T> {
     protected final String objName;
     protected final ServantProxyConfig config;
     protected final RPCClient[] clients;
+    protected final ServantInvokerAliveStat aliveStat;
     protected final AtomicInteger index = new AtomicInteger();
     protected final ReentrantLock destroyLock = new ReentrantLock();
 
@@ -43,6 +47,11 @@ public abstract class ServantInvoker<T> extends AbstractInvoker<T> {
         this.config = config;
         this.objName = config.getSimpleObjectName();
         this.clients = clients;
+        this.aliveStat = ServantInvokerAliveChecker.get(url);
+    }
+
+    public ServantInvokerAliveStat getAliveStat() {
+        return aliveStat;
     }
 
     protected Object doInvoke(final InvokeContext inv) throws Throwable {
@@ -50,6 +59,26 @@ public abstract class ServantInvoker<T> extends AbstractInvoker<T> {
     }
 
     protected abstract Object doInvokeServant(final ServantInvokeContext inv) throws Throwable;
+
+    @Override
+    public void setPushCallback(PushCallback callback) {
+        setPushCallback(callback, 0L);
+    }
+
+    @Override
+    public void setPushCallback(PushCallback callback, long keepAliveIntervalMs) {
+        if (clients == null) {
+            return;
+        }
+        for (RPCClient client : clients) {
+            if (client != null) {
+                client.setPushCallback(callback);
+                if (callback != null && keepAliveIntervalMs > 0) {
+                    client.startAutoKeepAlive(keepAliveIntervalMs);
+                }
+            }
+        }
+    }
 
     public void destroy() {
         if (super.isDestroyed()) {

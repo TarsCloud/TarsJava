@@ -1,0 +1,78 @@
+module InteropApp
+{
+    enum Color
+    {
+        COLOR_RED = 1,
+        COLOR_GREEN = 2,
+        COLOR_BLUE = 3
+    };
+
+    struct NestedItem
+    {
+        0 require int id;
+        1 optional string label = "default-label";
+        2 optional vector<byte> payload;
+        3 optional Color color = COLOR_RED;
+    };
+
+    struct ComplexPayload
+    {
+        0 require bool flag;
+        1 require byte bVal;
+        2 require short sVal;
+        3 require int iVal;
+        4 require long lVal;
+        5 require float fVal;
+        6 require double dVal;
+        7 require string strVal;
+        8 optional int optInt = 42;
+        9 optional string optStr = "tars-default";
+        10 optional Color color = COLOR_GREEN;
+        11 optional NestedItem nested;
+        12 optional vector<byte> rawBytes;
+        13 optional vector<int> numbers;
+        14 optional vector<string> tags;
+        15 optional map<string, string> meta;
+        16 optional map<int, NestedItem> items;
+    };
+
+    interface InteropService
+    {
+        int echoPayload(ComplexPayload req, out ComplexPayload rsp);
+
+        string computeAndSplit(
+            int a,
+            long b,
+            string prefix,
+            out long sum,
+            out string combined,
+            out NestedItem item
+        );
+
+        int echoContainers(
+            vector<byte> data,
+            vector<int> nums,
+            vector<string> words,
+            map<string, string> kv,
+            map<int, NestedItem> itemMap,
+            out vector<byte> outData,
+            out vector<int> outNums,
+            out vector<string> outWords,
+            out map<string, string> outKv,
+            out map<int, NestedItem> outItemMap
+        );
+
+        int checkOptionalDefaults(
+            ComplexPayload partial,
+            out int seenOptInt,
+            out string seenOptStr,
+            out Color seenColor
+        );
+
+        int returnErrorCode(int code, string msg, out string detail);
+
+        void notifyOneway(int seq, string note);
+
+        int getOnewayCount();
+    };
+};

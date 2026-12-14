@@ -88,4 +88,9 @@ public interface Constants {
 
     String TARS_METHOD_ASYNC_START_WITH = "async_";
     String TARS_METHOD_PROMISE_START_WITH = "promise_";
+
+    String RECONNECT_MSG = "_reconnect_";
+    String TARS_PING = "tars_ping";
+    String TARS_PUSH_FUNC = "push";
+    long DEFAULT_PUSH_KEEPALIVE_INTERVAL_MS = 60_000L;
 }

@@ -15,6 +15,7 @@
  */
 package com.qq.tars.client.rpc;
 
+import com.qq.tars.client.push.PushCallback;
 import io.netty.channel.Channel;
 
 import java.io.IOException;
@@ -31,9 +32,56 @@ public interface RPCClient {
     CompletableFuture<Response> send(Request request) throws IOException;
 
     /**
+     * Send a one-way request without waiting for a response.
+     *
+     * @param request request object
+     * @throws IOException when send fails
+     */
+    default void sendOneWay(Request request) throws IOException {
+        send(request);
+    }
+
+    /**
      * @return return ioChannel
      */
     Channel getChannel();
+
+    /**
+     * @return {@code true} if the underlying connection is open and active
+     */
+    default boolean isConnected() {
+        Channel ch = getChannel();
+        return ch != null && ch.isActive();
+    }
+
+    /**
+     * Register a callback invoked when server-initiated push messages ({@code iRequestId == 0}) arrive.
+     *
+     * @param callback push callback (may be {@code null} to clear)
+     */
+    default void setPushCallback(PushCallback callback) {
+    }
+
+    /**
+     * Return the currently registered push callback, or {@code null}.
+     */
+    default PushCallback getPushCallback() {
+        return null;
+    }
+
+    /**
+     * Start periodic {@code tars_ping} keep-alive heartbeats on this client connection.
+     *
+     * @param intervalMs interval in milliseconds ({@code <= 0} uses default)
+     */
+    default void startAutoKeepAlive(long intervalMs) {
+    }
+
+    /**
+     * Stop periodic keep-alive heartbeats if running.
+     */
+    default void stopAutoKeepAlive() {
+    }
 
     /**
      * @throws IOException when close Exception

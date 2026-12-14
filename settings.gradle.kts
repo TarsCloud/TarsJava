@@ -45,3 +45,6 @@ include("examples:tars-spring-server")
 include("examples:tars-native-server")
 include("examples:tars-native-client")
 
+// Cross-language 4x4 interoperability test suite (C++, Rust, Java, Go)
+include("interop")
+

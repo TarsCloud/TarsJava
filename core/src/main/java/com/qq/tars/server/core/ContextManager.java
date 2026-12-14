@@ -19,10 +19,13 @@ package com.qq.tars.server.core;
 
 import com.qq.tars.client.rpc.Request;
 import com.qq.tars.client.rpc.Response;
+import io.netty.util.concurrent.FastThreadLocal;
+import io.netty.util.concurrent.FastThreadLocalThread;
 
 public final class ContextManager {
 
-    private static ThreadLocal<Context<? extends Request, ? extends Response>> contexts = new ThreadLocal<Context<?, ?>>();
+    private static final FastThreadLocal<Context<? extends Request, ? extends Response>> contexts =
+            new FastThreadLocal<Context<? extends Request, ? extends Response>>();
 
     public static <REQ extends Request, RESP extends Response> Context<REQ, RESP> registerContext(REQ req, RESP resp) {
         Context<REQ, RESP> context = new Context<REQ, RESP>(req, resp);
@@ -32,10 +35,14 @@ public final class ContextManager {
 
     @SuppressWarnings("unchecked")
     public static <REQ extends Request, RESP extends Response> Context<REQ, RESP> getContext() {
-        return (Context<REQ, RESP>) contexts.get();
+        return (Context<REQ, RESP>) contexts.getIfExists();
     }
 
     public static void releaseContext() {
-        contexts.remove();
+        if (FastThreadLocalThread.currentThreadWillCleanupFastThreadLocals()) {
+            contexts.set(null);
+        } else {
+            contexts.remove();
+        }
     }
 }

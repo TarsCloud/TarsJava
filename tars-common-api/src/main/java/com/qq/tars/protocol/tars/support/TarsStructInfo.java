@@ -16,19 +16,50 @@
 
 package com.qq.tars.protocol.tars.support;
 
+import com.qq.tars.common.util.CommonUtils;
+
+import java.lang.invoke.MethodHandle;
 import java.util.List;
 
 public class TarsStructInfo {
 
     private List<TarsStrutPropertyInfo> propertyList;
+    private TarsStrutPropertyInfo[] properties;
     private String comment;
+    private Class<?> structClass;
+    private MethodHandle constructor;
 
     public List<TarsStrutPropertyInfo> getPropertyList() {
         return propertyList;
     }
 
+    public TarsStrutPropertyInfo[] getProperties() {
+        return properties;
+    }
+
     public void setPropertyList(List<TarsStrutPropertyInfo> propertyList) {
         this.propertyList = propertyList;
+        this.properties = (propertyList == null || propertyList.isEmpty())
+                ? null
+                : propertyList.toArray(new TarsStrutPropertyInfo[0]);
+    }
+
+    public void setConstructor(Class<?> structClass, MethodHandle constructor) {
+        this.structClass = structClass;
+        this.constructor = constructor;
+    }
+
+    public Object newInstance() {
+        MethodHandle ctor = this.constructor;
+        if (ctor != null) {
+            try {
+                return ctor.invokeExact();
+            } catch (Throwable e) {
+                throw new RuntimeException(
+                        "instance Class: " + (structClass != null ? structClass.getName() : "unknown") + " with ex: " + e.getMessage(), e);
+            }
+        }
+        return CommonUtils.newInstance(structClass);
     }
 
     public String getComment() {

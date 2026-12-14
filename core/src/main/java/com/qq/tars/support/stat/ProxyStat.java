@@ -46,26 +46,32 @@ public class ProxyStat {
     private ConcurrentHashMap<ProxyStatHead, ProxyStatBody> stat = new ConcurrentHashMap<ProxyStatHead, ProxyStatBody>();
 
     public void setTimeStatInterval(ProxyStatHead head, List<Integer> timeStatInterval) {
-        if (stat.containsKey(head)) {
-            stat.get(head).setTimeStatInterval(timeStatInterval);
+        ProxyStatBody body = stat.get(head);
+        if (body != null) {
+            body.setTimeStatInterval(timeStatInterval);
         }
     }
 
     private ProxyStatBody getStatBody(ProxyStatHead head) {
         ProxyStatBody body = stat.get(head);
-        if (body == null){
-            stat.putIfAbsent(head, new ProxyStatBody(DEFAULT_TIME_STAT_INTERVAL));
+        if (body != null) {
+            return body;
         }
-        return stat.get(head);
+        return stat.computeIfAbsent(head, k -> new ProxyStatBody(DEFAULT_TIME_STAT_INTERVAL));
+    }
+
+    public ProxyStatBody getClientStatBody(String masterName, String slaveName, String slaveSetName, String slaveSetArea,
+                                           String slaveSetID, String methodName, String slaveIp, int slavePort, int result) {
+        ProxyStatHead head = new ProxyStatHead(masterName, slaveName, methodName, ProxyStatUtils.getLocalIP(),
+                slaveIp, slavePort, result, slaveSetName, slaveSetArea, slaveSetID, "");
+        return getStatBody(head);
     }
 
     public void addInvokeTime(ProxyStatHead head, long costTimeMill, int result) {
-        if (result == Constants.INVOKE_STATUS_SUCC) {
-            getStatBody(head).onCallFinished(costTimeMill, Constants.INVOKE_STATUS_SUCC);
-        } else if (result == Constants.INVOKE_STATUS_EXEC) {
-            getStatBody(head).onCallFinished(costTimeMill, Constants.INVOKE_STATUS_EXEC);
-        } else if (result == Constants.INVOKE_STATUS_TIMEOUT) {
-            getStatBody(head).onCallFinished(costTimeMill, Constants.INVOKE_STATUS_TIMEOUT);
+        if (result == Constants.INVOKE_STATUS_SUCC
+                || result == Constants.INVOKE_STATUS_EXEC
+                || result == Constants.INVOKE_STATUS_TIMEOUT) {
+            getStatBody(head).onCallFinished(costTimeMill, result);
         }
     }
 

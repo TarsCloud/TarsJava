@@ -18,12 +18,46 @@ package com.qq.tars.protocol.tars.support;
 
 public class TarsStrutPropertyInfo {
 
+    public static final byte TYPE_OBJECT = 0;
+    public static final byte TYPE_BOOLEAN = 1;
+    public static final byte TYPE_BYTE = 2;
+    public static final byte TYPE_SHORT = 3;
+    public static final byte TYPE_CHAR = 4;
+    public static final byte TYPE_INT = 5;
+    public static final byte TYPE_LONG = 6;
+    public static final byte TYPE_FLOAT = 7;
+    public static final byte TYPE_DOUBLE = 8;
+    public static final byte TYPE_STRING = 9;
+    public static final byte TYPE_BYTES = 10;
+    public static final byte TYPE_LIST = 11;
+    public static final byte TYPE_MAP = 12;
+    public static final byte TYPE_TARS_STRUCT = 13;
+    public static final byte TYPE_EXT_STRUCT = 14;
+
     private boolean isRequire;
     private int order;
     private Object defaultValue;
     private String name;
     private Object stamp;
     private String comment;
+    private long fieldOffset = -1L;
+    private byte typeCode = TYPE_OBJECT;
+
+    public long getFieldOffset() {
+        return fieldOffset;
+    }
+
+    public void setFieldOffset(long fieldOffset) {
+        this.fieldOffset = fieldOffset;
+    }
+
+    public byte getTypeCode() {
+        return typeCode;
+    }
+
+    public void setTypeCode(byte typeCode) {
+        this.typeCode = typeCode;
+    }
 
     public boolean isRequire() {
         return isRequire;

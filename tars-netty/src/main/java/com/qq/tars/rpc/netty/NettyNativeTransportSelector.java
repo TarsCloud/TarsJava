@@ -3,9 +3,9 @@ package com.qq.tars.rpc.netty;
 import io.netty.channel.epoll.Epoll;
 import io.netty.channel.kqueue.KQueue;
 
-final class NettyNativeTransportSelector {
+public final class NettyNativeTransportSelector {
 
-    enum Transport {
+    public enum Transport {
         EPOLL,
         KQUEUE,
         NIO
@@ -24,11 +24,11 @@ final class NettyNativeTransportSelector {
         return Transport.NIO;
     }
 
-    static Transport current() {
+    public static Transport current() {
         return select(Epoll.isAvailable(), KQueue.isAvailable());
     }
 
-    static String unavailableCause() {
+    public static String unavailableCause() {
         Throwable epollCause = Epoll.unavailabilityCause();
         if (epollCause != null) {
             return "epoll unavailable: " + epollCause.getMessage();

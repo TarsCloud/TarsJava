@@ -21,6 +21,7 @@ import com.qq.tars.client.ServantProxyConfig;
 import com.qq.tars.client.cluster.ServantInvokerAliveChecker;
 import com.qq.tars.client.cluster.ServantInvokerAliveStat;
 import com.qq.tars.client.rpc.InvokerComparator;
+import com.qq.tars.client.rpc.ServantInvoker;
 import com.qq.tars.common.util.CollectionUtils;
 import com.qq.tars.rpc.common.InvokeContext;
 import com.qq.tars.rpc.common.Invoker;
@@ -60,53 +61,79 @@ public class RoundRobinLoadBalance<T> implements LoadBalance<T> {
     public Invoker<T> select(InvokeContext invocation) throws NoInvokerException {
         List<Invoker<T>> staticWeightInvokers = staticWeightInvokersCache;
 
-        //polling  use weights
+        // polling use weights
         if (staticWeightInvokers != null && !staticWeightInvokers.isEmpty()) {
-            Invoker<T> invoker = staticWeightInvokers.get((staticWeightSequence.getAndIncrement() & Integer.MAX_VALUE) % staticWeightInvokers.size());
-            if (invoker.isAvailable()) return invoker;
+            int weightSize = staticWeightInvokers.size();
+            Invoker<T> invoker = weightSize == 1
+                    ? staticWeightInvokers.get(0)
+                    : staticWeightInvokers.get((staticWeightSequence.getAndIncrement() & Integer.MAX_VALUE) % weightSize);
+            if (invoker.isAvailable()) {
+                return invoker;
+            }
 
-            ServantInvokerAliveStat stat = ServantInvokerAliveChecker.get(invoker.getUrl());
-            if (stat.isAlive() || (stat.getLastRetryTime() + (config.getTryTimeInterval() * 1000)) < System.currentTimeMillis()) {
-                //Try to recall after blocking
+            ServantInvokerAliveStat stat = getAliveStat(invoker);
+            long now = System.currentTimeMillis();
+            if (stat.isAlive() || (stat.getLastRetryTime() + (config.getTryTimeInterval() * 1000L)) < now) {
+                // Try to recall after blocking
                 logger.info("try to use inactive invoker|" + invoker.getUrl().toIdentityString());
-                stat.setLastRetryTime(System.currentTimeMillis());
+                stat.setLastRetryTime(now);
                 return invoker;
             }
         }
 
-        //polling without weights
+        // polling without weights
         List<Invoker<T>> sortedInvokers = sortedInvokersCache;
-        if (CollectionUtils.isEmpty(sortedInvokers)) {
+        if (sortedInvokers == null || sortedInvokers.isEmpty()) {
             throw new NoInvokerException("no such active connection invoker");
         }
 
-        List<Invoker<T>> list = new ArrayList<Invoker<T>>();
-        for (Invoker<T> invoker : sortedInvokers) {
+        int size = sortedInvokers.size();
+        Invoker<T> fastInvoker = size == 1
+                ? sortedInvokers.get(0)
+                : sortedInvokers.get((sequence.getAndIncrement() & Integer.MAX_VALUE) % size);
+        if (fastInvoker.isAvailable()) {
+            return fastInvoker;
+        }
+
+        long now = System.currentTimeMillis();
+        long tryIntervalMs = config.getTryTimeInterval() * 1000L;
+        List<Invoker<T>> list = new ArrayList<Invoker<T>>(size);
+        for (int i = 0; i < size; i++) {
+            Invoker<T> invoker = sortedInvokers.get(i);
             if (!invoker.isAvailable()) {
                 /**
                  * Try to recall after blocking
                  */
-                ServantInvokerAliveStat stat = ServantInvokerAliveChecker.get(invoker.getUrl());
-                if (stat.isAlive() || (stat.getLastRetryTime() + (config.getTryTimeInterval() * 1000)) < System.currentTimeMillis()) {
+                ServantInvokerAliveStat stat = getAliveStat(invoker);
+                if (stat.isAlive() || (stat.getLastRetryTime() + tryIntervalMs) < now) {
                     list.add(invoker);
                 }
             } else {
                 list.add(invoker);
             }
         }
-        //TODO When all is not available. Whether to randomly extract one
+        // TODO When all is not available. Whether to randomly extract one
         if (list.isEmpty()) {
-            throw new NoInvokerException(config.getSimpleObjectName() + " try to select active invoker, size=" + sortedInvokers.size() + ", no such active connection invoker");
+            throw new NoInvokerException(config.getSimpleObjectName() + " try to select active invoker, size=" + size + ", no such active connection invoker");
         }
 
-        Invoker<T> invoker = list.get((sequence.getAndIncrement() & Integer.MAX_VALUE) % list.size());
+        Invoker<T> invoker = list.size() == 1
+                ? list.get(0)
+                : list.get((sequence.getAndIncrement() & Integer.MAX_VALUE) % list.size());
 
         if (!invoker.isAvailable()) {
-            //Try to recall after blocking
+            // Try to recall after blocking
             logger.info("try to use inactive invoker|" + invoker.getUrl().toIdentityString());
-            ServantInvokerAliveChecker.get(invoker.getUrl()).setLastRetryTime(System.currentTimeMillis());
+            getAliveStat(invoker).setLastRetryTime(now);
         }
         return invoker;
+    }
+
+    private ServantInvokerAliveStat getAliveStat(Invoker<T> invoker) {
+        if (invoker instanceof ServantInvoker) {
+            return ((ServantInvoker<?>) invoker).getAliveStat();
+        }
+        return ServantInvokerAliveChecker.get(invoker.getUrl());
     }
 
     @Override

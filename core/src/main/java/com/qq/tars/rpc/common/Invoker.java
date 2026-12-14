@@ -16,6 +16,8 @@
 
 package com.qq.tars.rpc.common;
 
+import com.qq.tars.client.push.PushCallback;
+
 public interface Invoker<T> {
 
     Url getUrl();
@@ -25,6 +27,13 @@ public interface Invoker<T> {
     boolean isAvailable();
 
     Object invoke(InvokeContext context) throws Throwable;
+
+    default void setPushCallback(PushCallback callback) {
+    }
+
+    default void setPushCallback(PushCallback callback, long keepAliveIntervalMs) {
+        setPushCallback(callback);
+    }
 
     void destroy();
 }

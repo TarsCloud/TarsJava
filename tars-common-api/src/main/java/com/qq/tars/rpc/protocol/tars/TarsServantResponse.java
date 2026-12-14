@@ -17,7 +17,9 @@
 package com.qq.tars.rpc.protocol.tars;
 
 import com.qq.tars.client.rpc.Request;
+import com.qq.tars.common.util.Constants;
 import com.qq.tars.protocol.tars.TarsInputStream;
+import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.protocol.ServantResponse;
 
 import java.nio.charset.Charset;
@@ -28,7 +30,6 @@ public class TarsServantResponse extends ServantResponse implements java.io.Seri
     private short version;
     private byte packetType;
     private int messageType;
-    @SuppressWarnings("unused")
     private int requestId;
     private int ret;
     private Map<String, String> status;
@@ -37,6 +38,7 @@ public class TarsServantResponse extends ServantResponse implements java.io.Seri
     private Map<String, String> context;
 
     private Object result;
+    private byte[] data;
 
     private Charset charsetName;
     private TarsInputStream inputStream;
@@ -45,10 +47,43 @@ public class TarsServantResponse extends ServantResponse implements java.io.Seri
 
     public TarsServantResponse(int requestId) {
         super(requestId);
+        this.requestId = requestId;
     }
 
     public TarsServantResponse() {
         super(0);
+        this.requestId = 0;
+    }
+
+    /**
+     * Create a server-initiated push response packet ({@code iRequestId == 0}) carrying raw payload bytes.
+     */
+    public static TarsServantResponse createPushResponse(byte[] payload) {
+        TarsServantResponse response = new TarsServantResponse(0);
+        response.setVersion(TarsHelper.VERSION);
+        response.setPacketType(TarsHelper.NORMAL);
+        response.setMessageType(0);
+        response.setRet(TarsHelper.SERVERSUCCESS);
+        response.setData(payload != null ? payload : new byte[0]);
+        response.setCharsetName(Constants.DEFAULT_CHARSET);
+        return response;
+    }
+
+    /**
+     * Create a graceful-disconnect reconnect notice packet ({@code iRequestId == 0}, {@code sResultDesc == "_reconnect_"}).
+     */
+    public static TarsServantResponse createReconnectResponse() {
+        TarsServantResponse response = createPushResponse(new byte[0]);
+        response.setRemark(Constants.RECONNECT_MSG);
+        return response;
+    }
+
+    public boolean isPushResponse() {
+        return this.requestId == 0;
+    }
+
+    public boolean isReconnectMessage() {
+        return this.requestId == 0 && Constants.RECONNECT_MSG.equals(this.remark);
     }
 
     public short getVersion() {
@@ -105,6 +140,14 @@ public class TarsServantResponse extends ServantResponse implements java.io.Seri
 
     public void setResult(Object result) {
         this.result = result;
+    }
+
+    public byte[] getData() {
+        return data;
+    }
+
+    public void setData(byte[] data) {
+        this.data = data;
     }
 
     public TarsInputStream getInputStream() {

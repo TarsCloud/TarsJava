@@ -16,7 +16,6 @@
 
 package com.qq.tars.rpc.netty;
 
-import com.google.common.collect.Maps;
 import com.qq.tars.client.rpc.ChannelHandler;
 import com.qq.tars.common.util.CommonUtils;
 import com.qq.tars.server.config.ServantAdapterConfig;
@@ -26,39 +25,45 @@ import io.netty.channel.ChannelHandler.Sharable;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.timeout.IdleStateEvent;
-import java.util.logging.Logger;
-
+import io.netty.util.Attribute;
+import io.netty.util.AttributeKey;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 @Sharable
 public class NettyServerHandler extends ChannelDuplexHandler {
     private static final Logger logger = Logger.getLogger(NettyServerHandler.class.getName());
+    private static final AttributeKey<NettyServerChannel> CHANNEL_ATTR =
+            AttributeKey.valueOf(NettyServerHandler.class, "NETTY_SERVER_CHANNEL");
     private final Map<String, NettyServerChannel> channels = new ConcurrentHashMap<>();
-    private static final Map<Channel, NettyServerChannel> CHANNEL_MAP = Maps.newConcurrentMap();
     private final ChannelHandler handler;
     private final ServantAdapterConfig servantAdapterConfig;
+    private final boolean hasCustomSendHandler;
 
     public Map<String, NettyServerChannel> getChannels() {
         return channels;
     }
 
-
     public NettyServerHandler(ServantAdapterConfig servantAdapterConfig, ChannelHandler channelHandler) {
         this.servantAdapterConfig = servantAdapterConfig;
         this.handler = channelHandler;
+        this.hasCustomSendHandler = channelHandler != null
+                && !(channelHandler instanceof NettyTransporterFactory.InnerDefaultServerHandler);
     }
-
 
     static NettyServerChannel getOrAddChannel(Channel ioChannel, ServantAdapterConfig config, ChannelHandler handler) {
         if (ioChannel == null) {
             return null;
         }
-        NettyServerChannel channel = CHANNEL_MAP.get(ioChannel);
+        Attribute<NettyServerChannel> attr = ioChannel.attr(CHANNEL_ATTR);
+        NettyServerChannel channel = attr.get();
         if (channel == null) {
             NettyServerChannel nettyChannel = new NettyServerChannel(ioChannel, config, handler);
-            channel = CHANNEL_MAP.putIfAbsent(ioChannel, nettyChannel);
+            channel = attr.setIfAbsent(nettyChannel);
             if (channel == null) {
                 return nettyChannel;
             }
@@ -68,60 +73,61 @@ public class NettyServerHandler extends ChannelDuplexHandler {
 
     public static void removeBrokenChannel(Channel channel) {
         if (channel != null && !channel.isActive()) {
-            final NettyServerChannel nettyChannel = CHANNEL_MAP.remove(channel);
-            if (null != nettyChannel) {
+            final NettyServerChannel nettyChannel = channel.attr(CHANNEL_ATTR).getAndSet(null);
+            if (nettyChannel != null && logger.isLoggable(Level.INFO)) {
                 logger.info(" channel " + nettyChannel + "  removed");
-            } else {
-                logger.info("the channel " + nettyChannel + "  null!");
             }
         }
-
     }
-
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
-        NettyServerChannel channel = getOrAddChannel(ctx.channel(), servantAdapterConfig, handler);
+        Channel ch = ctx.channel();
+        NettyServerChannel channel = getOrAddChannel(ch, servantAdapterConfig, handler);
         if (channel != null) {
-            channels.put(CommonUtils.getIPAndPort((InetSocketAddress) ctx.channel().remoteAddress()), channel);
-            handler.connected(channel.getChannel());
+            SocketAddress remoteAddress = ch.remoteAddress();
+            if (remoteAddress instanceof InetSocketAddress) {
+                channels.put(CommonUtils.getIPAndPort((InetSocketAddress) remoteAddress), channel);
+            }
+            handler.connected(ch);
         }
     }
 
-
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        NettyServerChannel channel = getOrAddChannel(ctx.channel(), servantAdapterConfig, handler);
+        Channel ch = ctx.channel();
         try {
-            channels.remove(CommonUtils.getIPAndPort((InetSocketAddress) ctx.channel().remoteAddress()));
-            handler.disconnected(channel.getChannel());
+            SocketAddress remoteAddress = ch.remoteAddress();
+            if (remoteAddress instanceof InetSocketAddress) {
+                channels.remove(CommonUtils.getIPAndPort((InetSocketAddress) remoteAddress));
+            }
+            handler.disconnected(ch);
         } finally {
-            removeBrokenChannel(ctx.channel());
+            removeBrokenChannel(ch);
         }
     }
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        NettyServerChannel channel = getOrAddChannel(ctx.channel(), servantAdapterConfig, handler);
-        handler.received(channel.getChannel(), msg);
+        handler.received(ctx.channel(), msg);
     }
-
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-        super.write(ctx, msg, promise);
-        NettyServerChannel channel = getOrAddChannel(ctx.channel(), servantAdapterConfig, handler);
-        handler.send(channel.getChannel(), msg);
+        ctx.write(msg, promise);
+        if (hasCustomSendHandler) {
+            handler.send(ctx.channel(), msg);
+        }
     }
 
     @Override
     public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
         if (evt instanceof IdleStateEvent) {
-            NettyServerChannel channel = getOrAddChannel(ctx.channel(), servantAdapterConfig, handler);
+            Channel ch = ctx.channel();
             try {
-                channel.getChannel().close();
+                ch.close();
             } finally {
-                removeBrokenChannel(ctx.channel());
+                removeBrokenChannel(ch);
             }
         }
         super.userEventTriggered(ctx, evt);
@@ -130,12 +136,11 @@ public class NettyServerHandler extends ChannelDuplexHandler {
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause)
             throws Exception {
-        NettyServerChannel channel = getOrAddChannel(ctx.channel(), servantAdapterConfig, handler);
+        Channel ch = ctx.channel();
         try {
-            handler.caught(channel.getChannel(), cause);
+            handler.caught(ch, cause);
         } finally {
-            removeBrokenChannel(ctx.channel());
+            removeBrokenChannel(ch);
         }
-
     }
 }

@@ -23,27 +23,31 @@ import java.lang.reflect.Modifier;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class BeanAccessor {
 
-    private static Unsafe unsafe;
-    private static Map<Class<?>, Map<String, Field>> beaninfoMap;
-    private static Map<Class<?>, Map<String, Long>> beanFieldOffsetMap;
+    private static volatile Unsafe unsafe;
+    private static final Map<Class<?>, Map<String, Field>> beaninfoMap = new ConcurrentHashMap<Class<?>, Map<String, Field>>();
+    private static final Map<Class<?>, Map<String, Long>> beanFieldOffsetMap = new ConcurrentHashMap<Class<?>, Map<String, Long>>();
     public static String SERIAL_VERSION_UID = "serialVersionUID";
     public static String FINAL = "final";
     public static String STATIC = "static";
 
     public static Unsafe getUnsafeInstance() {
-        if (unsafe != null) {
-            return unsafe;
+        Unsafe u = unsafe;
+        if (u != null) {
+            return u;
         }
 
         synchronized (BeanAccessor.class) {
-            if (unsafe == null) {
-                unsafe = getUnsafe();
+            u = unsafe;
+            if (u == null) {
+                u = getUnsafe();
+                unsafe = u;
             }
         }
-        return unsafe;
+        return u;
     }
 
     public static Unsafe getUnsafe() {
@@ -61,17 +65,6 @@ public class BeanAccessor {
 
     public static Map<String, Field> getBeanFieldMap(Class<?> clazz) {
         if (clazz == null) {
-            return null;
-        }
-        if (beaninfoMap == null) {
-            synchronized (BeanAccessor.class) {
-                if (beaninfoMap == null) {
-                    beaninfoMap = new HashMap<Class<?>, Map<String, Field>>();
-                }
-            }
-        }
-
-        if (beaninfoMap == null) {
             return null;
         }
 
@@ -95,13 +88,6 @@ public class BeanAccessor {
         if (clazz == null || fieldName == null) {
             return -1;
         }
-        if (beanFieldOffsetMap == null) {
-            synchronized (BeanAccessor.class) {
-                if (beanFieldOffsetMap == null) {
-                    beanFieldOffsetMap = new HashMap<Class<?>, Map<String, Long>>();
-                }
-            }
-        }
 
         Map<String, Long> offsetMap = beanFieldOffsetMap.get(clazz);
         if (offsetMap == null) {
@@ -109,14 +95,15 @@ public class BeanAccessor {
                 if ((offsetMap = beanFieldOffsetMap.get(clazz)) == null) {
                     Map<String, Field> fieldMap = getBeanFieldMap(clazz);
                     offsetMap = new HashMap<String, Long>(fieldMap.size());
-                    for (String key : fieldMap.keySet()) {
-                        Field field = fieldMap.get(key);
-                        String modifiers = Modifier.toString(field.getModifiers());
-                        if (field.getName().equals(SERIAL_VERSION_UID) || modifiers.contains(FINAL) || modifiers.contains(STATIC)) {
+                    Unsafe u = getUnsafeInstance();
+                    for (Map.Entry<String, Field> entry : fieldMap.entrySet()) {
+                        Field field = entry.getValue();
+                        int mods = field.getModifiers();
+                        if (field.getName().equals(SERIAL_VERSION_UID) || Modifier.isFinal(mods) || Modifier.isStatic(mods)) {
                             continue;
                         }
-                        long offset = getUnsafeInstance().objectFieldOffset(field);
-                        offsetMap.put(key, offset);
+                        long offset = u.objectFieldOffset(field);
+                        offsetMap.put(entry.getKey(), offset);
                     }
                     beanFieldOffsetMap.put(clazz, offsetMap);
                 }
@@ -186,7 +173,11 @@ public class BeanAccessor {
         Unsafe unsafe = getUnsafeInstance();
         if (unsafe == null) {
             try {
+                if (!field.isAccessible()) {
+                    field.setAccessible(true);
+                }
                 field.set(bean, data);
+                return;
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }

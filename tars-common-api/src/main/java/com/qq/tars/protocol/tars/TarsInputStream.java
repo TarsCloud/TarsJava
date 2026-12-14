@@ -17,14 +17,21 @@
 package com.qq.tars.protocol.tars;
 
 
+import com.qq.tars.common.util.BeanAccessor;
 import com.qq.tars.common.util.HexUtil;
 import com.qq.tars.protocol.tars.exc.TarsDecodeException;
+import com.qq.tars.protocol.util.TarsHelper;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.util.concurrent.FastThreadLocal;
+import io.netty.util.concurrent.FastThreadLocalThread;
+import io.netty.util.internal.PlatformDependent;
+import sun.misc.Unsafe;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.nio.BufferUnderflowException;
+import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -35,8 +42,24 @@ import java.util.List;
 import java.util.Map;
 
 public final class TarsInputStream {
-    //private ByteBuffer bs; // 缓冲区
+    private static final byte[] EMPTY_BYTES = new byte[0];
+    private static final Unsafe UNSAFE = BeanAccessor.getUnsafeInstance();
+    private static final long ARRAY_BYTE_BASE_OFFSET = UNSAFE != null ? Unsafe.ARRAY_BYTE_BASE_OFFSET : 0L;
+    private static final boolean BIG_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.BIG_ENDIAN;
+    private static final boolean FAST_UNSAFE = UNSAFE != null && PlatformDependent.isUnaligned();
+    private static final FastThreadLocal<byte[]> THREAD_LOCAL_STR_BUF = new FastThreadLocal<byte[]>() {
+        @Override
+        protected byte[] initialValue() {
+            return new byte[1024];
+        }
+    };
+
     private ByteBuf bs;
+    private Object baseObj;
+    private long baseAddr;
+    private int pos;
+    private int limit;
+    private byte[] strBuf;
 
     public static class HeadData {
         public byte type;
@@ -54,16 +77,25 @@ public final class TarsInputStream {
 
     public TarsInputStream(ByteBuf bs) {
         bs.resetReaderIndex();
-        this.bs = bs;
+        initFromByteBuf(bs);
     }
 
     public TarsInputStream(byte[] bs) {
-        this.bs = Unpooled.copiedBuffer(bs);
+        initFromByteArray(bs, 0);
     }
 
     public TarsInputStream(byte[] bs, int pos) {
-        this.bs = Unpooled.copiedBuffer(bs);
-        this.bs.readerIndex(pos);
+        initFromByteArray(bs, pos);
+    }
+
+    /**
+     * Create a zero-copy {@link TarsInputStream} reading directly from {@code slice}
+     * at its current {@code readerIndex} without copying or mutating marks.
+     */
+    public static TarsInputStream fromSlice(ByteBuf slice) {
+        TarsInputStream stream = new TarsInputStream();
+        stream.initFromByteBuf(slice != null ? slice : Unpooled.EMPTY_BUFFER);
+        return stream;
     }
 
     public void warp(byte[] bs) {
@@ -71,15 +103,157 @@ public final class TarsInputStream {
     }
 
     public void wrap(byte[] bs) {
-        //this.bs = ByteBuffer.wrap(bs);
-        this.bs = Unpooled.wrappedBuffer(bs);
+        initFromByteArray(bs, 0);
+    }
+
+    /**
+     * Reuse this stream over a {@link ByteBuf} slice with zero copy.
+     */
+    public void wrap(ByteBuf bs) {
+        initFromByteBuf(bs != null ? bs : Unpooled.EMPTY_BUFFER);
+    }
+
+    private void initFromByteArray(byte[] arr, int startPos) {
+        if (arr == null) {
+            throw new NullPointerException("bs");
+        }
+        if (startPos < 0 || startPos > arr.length) {
+            throw new IndexOutOfBoundsException("pos: " + startPos + ", length: " + arr.length);
+        }
+        if (FAST_UNSAFE) {
+            this.bs = null;
+            this.baseObj = arr;
+            this.baseAddr = ARRAY_BYTE_BASE_OFFSET;
+            this.pos = startPos;
+            this.limit = arr.length;
+        } else {
+            this.bs = Unpooled.wrappedBuffer(arr);
+            if (startPos != 0) {
+                this.bs.readerIndex(startPos);
+            }
+            this.baseObj = null;
+            this.baseAddr = 0L;
+            this.pos = 0;
+            this.limit = 0;
+        }
+    }
+
+    private void initFromByteBuf(ByteBuf buf) {
+        this.bs = buf;
+        if (FAST_UNSAFE && buf != null) {
+            if (buf.hasArray()) {
+                this.baseObj = buf.array();
+                this.baseAddr = ARRAY_BYTE_BASE_OFFSET + buf.arrayOffset();
+                this.pos = buf.readerIndex();
+                this.limit = buf.writerIndex();
+                return;
+            }
+            if (buf.hasMemoryAddress()) {
+                this.baseObj = null;
+                this.baseAddr = buf.memoryAddress();
+                this.pos = buf.readerIndex();
+                this.limit = buf.writerIndex();
+                return;
+            }
+        }
+        this.baseObj = null;
+        this.baseAddr = 0L;
+        this.pos = 0;
+        this.limit = 0;
+    }
+
+    private int remaining() {
+        return this.baseAddr != 0L ? (this.limit - this.pos) : this.bs.readableBytes();
+    }
+
+    private byte readByteFast() {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                throwUnderflow(1);
+            }
+            this.pos = p + 1;
+            return UNSAFE.getByte(this.baseObj, base + p);
+        }
+        ensureReadable(1);
+        return bs.readByte();
+    }
+
+    private short readShortFast() {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (this.limit - p < 2) {
+                throwUnderflow(2);
+            }
+            this.pos = p + 2;
+            short v = UNSAFE.getShort(this.baseObj, base + p);
+            return BIG_ENDIAN ? v : Short.reverseBytes(v);
+        }
+        ensureReadable(2);
+        return bs.readShort();
+    }
+
+    private int readIntFast() {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (this.limit - p < 4) {
+                throwUnderflow(4);
+            }
+            this.pos = p + 4;
+            int v = UNSAFE.getInt(this.baseObj, base + p);
+            return BIG_ENDIAN ? v : Integer.reverseBytes(v);
+        }
+        ensureReadable(4);
+        return bs.readInt();
+    }
+
+    private long readLongFast() {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (this.limit - p < 8) {
+                throwUnderflow(8);
+            }
+            this.pos = p + 8;
+            long v = UNSAFE.getLong(this.baseObj, base + p);
+            return BIG_ENDIAN ? v : Long.reverseBytes(v);
+        }
+        ensureReadable(8);
+        return bs.readLong();
+    }
+
+    private void readBytesInto(byte[] dst) {
+        int len = dst.length;
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (len > this.limit - p) {
+                throwUnderflow(len);
+            }
+            if (len > 0) {
+                UNSAFE.copyMemory(this.baseObj, base + p, dst, ARRAY_BYTE_BASE_OFFSET, len);
+                this.pos = p + len;
+            }
+            return;
+        }
+        ensureReadable(len);
+        bs.readBytes(dst);
     }
 
     public static int readHead(HeadData hd, ByteBuf bb) {
+        if (bb.readableBytes() < 1) {
+            throw new TarsDecodeException("buffer underflow while reading head.");
+        }
         byte b = bb.readByte();
         hd.type = (byte) (b & 15);
         hd.tag = ((b & (15 << 4)) >> 4);
         if (hd.tag == 15) {
+            if (bb.readableBytes() < 1) {
+                throw new TarsDecodeException("buffer underflow while reading extended tag.");
+            }
             hd.tag = (bb.readByte() & 0x00ff);
             return 2;
         }
@@ -87,29 +261,280 @@ public final class TarsInputStream {
     }
 
     public void readHead(HeadData hd) {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                throw new TarsDecodeException("buffer underflow while reading head.");
+            }
+            byte b = UNSAFE.getByte(this.baseObj, base + p);
+            hd.type = (byte) (b & 15);
+            hd.tag = ((b & (15 << 4)) >> 4);
+            if (hd.tag == 15) {
+                if (this.limit - p < 2) {
+                    throw new TarsDecodeException("buffer underflow while reading extended tag.");
+                }
+                hd.tag = UNSAFE.getByte(this.baseObj, base + p + 1) & 0x00ff;
+                this.pos = p + 2;
+                return;
+            }
+            this.pos = p + 1;
+            return;
+        }
         readHead(hd, bs);
     }
 
-    private int peakHead(HeadData hd) {
-        return readHead(hd, bs.duplicate());
+    private byte readHeadType() {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                throw new TarsDecodeException("buffer underflow while reading head.");
+            }
+            byte b = UNSAFE.getByte(this.baseObj, base + p);
+            byte type = (byte) (b & 15);
+            int tag = (b & 0xf0) >>> 4;
+            if (tag == 15) {
+                if (this.limit - p < 2) {
+                    throw new TarsDecodeException("buffer underflow while reading extended tag.");
+                }
+                this.pos = p + 2;
+                return type;
+            }
+            this.pos = p + 1;
+            return type;
+        }
+        if (bs.readableBytes() < 1) {
+            throw new TarsDecodeException("buffer underflow while reading head.");
+        }
+        byte b = bs.readByte();
+        byte type = (byte) (b & 15);
+        int tag = (b & 0xf0) >>> 4;
+        if (tag == 15) {
+            if (bs.readableBytes() < 1) {
+                throw new TarsDecodeException("buffer underflow while reading extended tag.");
+            }
+            bs.readByte();
+        }
+        return type;
+    }
+
+    private String readStringPayload(int len) {
+        if (len == 0) {
+            return "";
+        }
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (len < 0 || len > this.limit - p) {
+                throwUnderflow(len);
+            }
+            this.pos = p + len;
+            Object obj = this.baseObj;
+            if (obj != null) {
+                int offset = (int) (base - ARRAY_BYTE_BASE_OFFSET) + p;
+                return new String((byte[]) obj, offset, len, sServerEncoding);
+            }
+            byte[] tmp;
+            if (len <= 1024 && FastThreadLocalThread.currentThreadHasFastThreadLocal()) {
+                tmp = THREAD_LOCAL_STR_BUF.get();
+            } else if (len <= 256) {
+                tmp = this.strBuf;
+                if (tmp == null || tmp.length < len) {
+                    tmp = new byte[Math.max(len, 64)];
+                    this.strBuf = tmp;
+                }
+            } else {
+                tmp = new byte[len];
+            }
+            UNSAFE.copyMemory(null, base + p, tmp, ARRAY_BYTE_BASE_OFFSET, len);
+            return new String(tmp, 0, len, sServerEncoding);
+        }
+        ensureReadable(len);
+        ByteBuf buf = this.bs;
+        int idx = buf.readerIndex();
+        String s;
+        if (buf.hasArray() && (sServerEncoding == StandardCharsets.UTF_8 || StandardCharsets.UTF_8.equals(sServerEncoding))) {
+            s = new String(buf.array(), buf.arrayOffset() + idx, len, StandardCharsets.UTF_8);
+        } else {
+            s = buf.toString(idx, len, sServerEncoding);
+        }
+        buf.readerIndex(idx + len);
+        return s;
+    }
+
+    private void ensureReadable(int len) {
+        if (len < 0 || len > remaining()) {
+            throwUnderflow(len);
+        }
+    }
+
+    private void throwUnderflow(int len) {
+        throw new TarsDecodeException("buffer underflow: need " + len + " bytes, remaining " + remaining());
     }
 
     private void skip(int len) {
-        //bs.position(bs.position() + len);
+        if (this.baseAddr != 0L) {
+            if (len < 0 || len > this.limit - this.pos) {
+                throwUnderflow(len);
+            }
+            this.pos += len;
+            return;
+        }
+        ensureReadable(len);
         bs.readerIndex(bs.readerIndex() + len);
     }
 
-    public boolean skipToTag(int tag) {
+    byte skipToTagAndReadType(int tag) {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                return -1;
+            }
+            byte b = UNSAFE.getByte(this.baseObj, base + p);
+            byte type = (byte) (b & 15);
+            int fieldTag = (b & 0xf0) >>> 4;
+            if (fieldTag < 15) {
+                if (type == TarsStructBase.STRUCT_END) {
+                    return -1;
+                }
+                if (fieldTag == tag) {
+                    this.pos = p + 1;
+                    return type;
+                }
+                if (tag < fieldTag) {
+                    return -1;
+                }
+            }
+            return skipToTagAndReadTypeSlowFast(tag);
+        }
+        return skipToTagAndReadTypeBuf(tag);
+    }
+
+    private byte skipToTagAndReadTypeSlowFast(int tag) {
         try {
-            HeadData hd = new HeadData();
-            while (true) {
-                int len = peakHead(hd);
-                if (hd.type == TarsStructBase.STRUCT_END) {
+            long base = this.baseAddr;
+            Object obj = this.baseObj;
+            while (this.pos < this.limit) {
+                int p = this.pos;
+                byte b = UNSAFE.getByte(obj, base + p);
+                byte type = (byte) (b & 15);
+                int fieldTag = (b & 0xf0) >>> 4;
+                int headLen = 1;
+                if (fieldTag == 15) {
+                    if (this.limit - p < 2) {
+                        return -1;
+                    }
+                    fieldTag = UNSAFE.getByte(obj, base + p + 1) & 0xff;
+                    headLen = 2;
+                }
+                if (type == TarsStructBase.STRUCT_END) {
+                    return -1;
+                }
+                if (tag <= fieldTag) {
+                    if (tag == fieldTag) {
+                        this.pos = p + headLen;
+                        return type;
+                    }
+                    return -1;
+                }
+                this.pos = p + headLen;
+                skipField(type);
+            }
+        } catch (TarsDecodeException | BufferUnderflowException | IndexOutOfBoundsException e) {
+        }
+        return -1;
+    }
+
+    private byte skipToTagAndReadTypeBuf(int tag) {
+        try {
+            ByteBuf buf = this.bs;
+            while (buf.isReadable()) {
+                int idx = buf.readerIndex();
+                byte b = buf.getByte(idx);
+                byte type = (byte) (b & 15);
+                int fieldTag = (b & 0xf0) >>> 4;
+                int headLen = 1;
+                if (fieldTag == 15) {
+                    if (buf.readableBytes() < 2) {
+                        return -1;
+                    }
+                    fieldTag = buf.getByte(idx + 1) & 0xff;
+                    headLen = 2;
+                }
+                if (type == TarsStructBase.STRUCT_END) {
+                    return -1;
+                }
+                if (tag <= fieldTag) {
+                    if (tag == fieldTag) {
+                        buf.readerIndex(idx + headLen);
+                        return type;
+                    }
+                    return -1;
+                }
+                buf.readerIndex(idx + headLen);
+                skipField(type);
+            }
+        } catch (TarsDecodeException | BufferUnderflowException | IndexOutOfBoundsException e) {
+        }
+        return -1;
+    }
+
+    public boolean skipToTag(int tag) {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            try {
+                Object obj = this.baseObj;
+                while (this.pos < this.limit) {
+                    int p = this.pos;
+                    byte b = UNSAFE.getByte(obj, base + p);
+                    byte type = (byte) (b & 15);
+                    int fieldTag = (b & 0xf0) >>> 4;
+                    int headLen = 1;
+                    if (fieldTag == 15) {
+                        if (this.limit - p < 2) {
+                            return false;
+                        }
+                        fieldTag = UNSAFE.getByte(obj, base + p + 1) & 0xff;
+                        headLen = 2;
+                    }
+                    if (type == TarsStructBase.STRUCT_END) {
+                        return false;
+                    }
+                    if (tag <= fieldTag) {
+                        return tag == fieldTag;
+                    }
+                    this.pos = p + headLen;
+                    skipField(type);
+                }
+            } catch (TarsDecodeException | BufferUnderflowException | IndexOutOfBoundsException e) {
+            }
+            return false;
+        }
+        try {
+            while (bs.isReadable()) {
+                int idx = bs.readerIndex();
+                int readable = bs.readableBytes();
+                byte b = bs.getByte(idx);
+                byte type = (byte) (b & 15);
+                int fieldTag = (b & 0xf0) >>> 4;
+                int headLen = 1;
+                if (fieldTag == 15) {
+                    if (readable < 2) {
+                        return false;
+                    }
+                    fieldTag = bs.getByte(idx + 1) & 0xff;
+                    headLen = 2;
+                }
+                if (type == TarsStructBase.STRUCT_END) {
                     return false;
                 }
-                if (tag <= hd.tag) return tag == hd.tag;
-                skip(len);
-                skipField(hd.type);
+                if (tag <= fieldTag) {
+                    return tag == fieldTag;
+                }
+                bs.readerIndex(idx + headLen);
+                skipField(type);
             }
         } catch (TarsDecodeException | BufferUnderflowException | IndexOutOfBoundsException e) {
         }
@@ -117,17 +542,28 @@ public final class TarsInputStream {
     }
 
     public void skipToStructEnd() {
-        HeadData hd = new HeadData();
-        do {
-            readHead(hd);
-            skipField(hd.type);
-        } while (hd.type != TarsStructBase.STRUCT_END);
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int p = this.pos;
+            if (p < this.limit && UNSAFE.getByte(this.baseObj, base + p) == TarsStructBase.STRUCT_END) {
+                this.pos = p + 1;
+                return;
+            }
+        } else if (bs.isReadable()) {
+            int idx = bs.readerIndex();
+            if (bs.getByte(idx) == TarsStructBase.STRUCT_END) {
+                bs.readerIndex(idx + 1);
+                return;
+            }
+        }
+        byte type;
+        while ((type = readHeadType()) != TarsStructBase.STRUCT_END) {
+            skipField(type);
+        }
     }
 
     private void skipField() {
-        HeadData hd = new HeadData();
-        readHead(hd);
-        skipField(hd.type);
+        skipField(readHeadType());
     }
 
     private void skipField(byte type) {
@@ -151,14 +587,12 @@ public final class TarsInputStream {
                 skip(8);
                 break;
             case TarsStructBase.STRING1: {
-                //int len = bs.get();
-                int len = bs.readByte();
-                if (len < 0) len += 256;
+                int len = readByteFast() & 0xff;
                 skip(len);
                 break;
             }
             case TarsStructBase.STRING4: {
-                skip(bs.readInt());
+                skip(readIntFast());
                 break;
             }
             case TarsStructBase.MAP: {
@@ -174,10 +608,9 @@ public final class TarsInputStream {
                 break;
             }
             case TarsStructBase.SIMPLE_LIST: {
-                HeadData hd = new HeadData();
-                readHead(hd);
-                if (hd.type != TarsStructBase.BYTE) {
-                    throw new TarsDecodeException("skipField with invalid type, type value: " + type + ", " + hd.type);
+                byte elemType = readHeadType();
+                if (elemType != TarsStructBase.BYTE) {
+                    throw new TarsDecodeException("skipField with invalid type, type value: " + type + ", " + elemType);
                 }
                 int size = read(0, 0, true);
                 skip(size);
@@ -195,21 +628,30 @@ public final class TarsInputStream {
     }
 
     public boolean read(boolean b, int tag, boolean isRequire) {
-        byte c = read((byte) 0x0, tag, isRequire);
-        return c != 0;
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
+                case TarsStructBase.ZERO_TAG:
+                    return false;
+                case TarsStructBase.BYTE:
+                    return readByteFast() != 0;
+                default:
+                    throw new TarsDecodeException("type mismatch.");
+            }
+        } else if (isRequire) {
+            throw new TarsDecodeException("require field not exist.");
+        }
+        return b;
     }
 
     public byte read(byte c, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.ZERO_TAG:
-                    c = 0x0;
-                    break;
+                    return 0x0;
                 case TarsStructBase.BYTE:
-                    c = bs.readByte();
-                    break;
+                    return readByteFast();
                 default:
                     throw new TarsDecodeException("type mismatch.");
             }
@@ -220,19 +662,15 @@ public final class TarsInputStream {
     }
 
     public short read(short n, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.ZERO_TAG:
-                    n = 0;
-                    break;
+                    return 0;
                 case TarsStructBase.BYTE:
-                    n = (short) bs.readByte();
-                    break;
+                    return (short) readByteFast();
                 case TarsStructBase.SHORT:
-                    n = bs.readShort();
-                    break;
+                    return readShortFast();
                 default:
                     throw new TarsDecodeException("type mismatch.");
             }
@@ -243,22 +681,17 @@ public final class TarsInputStream {
     }
 
     public int read(int n, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.ZERO_TAG:
-                    n = 0;
-                    break;
+                    return 0;
                 case TarsStructBase.BYTE:
-                    n = bs.readByte();
-                    break;
+                    return readByteFast();
                 case TarsStructBase.SHORT:
-                    n = bs.readShort();
-                    break;
+                    return readShortFast();
                 case TarsStructBase.INT:
-                    n = bs.readInt();
-                    break;
+                    return readIntFast();
                 default:
                     throw new TarsDecodeException("type mismatch.");
             }
@@ -269,25 +702,19 @@ public final class TarsInputStream {
     }
 
     public long read(long n, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.ZERO_TAG:
-                    n = 0;
-                    break;
+                    return 0L;
                 case TarsStructBase.BYTE:
-                    n = bs.readByte();
-                    break;
+                    return readByteFast();
                 case TarsStructBase.SHORT:
-                    n = bs.readShort();
-                    break;
+                    return readShortFast();
                 case TarsStructBase.INT:
-                    n = bs.readInt();
-                    break;
+                    return readIntFast();
                 case TarsStructBase.LONG:
-                    n = bs.readLong();
-                    break;
+                    return readLongFast();
                 default:
                     throw new TarsDecodeException("type mismatch.");
             }
@@ -298,16 +725,13 @@ public final class TarsInputStream {
     }
 
     public float read(float n, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.ZERO_TAG:
-                    n = 0;
-                    break;
+                    return 0F;
                 case TarsStructBase.FLOAT:
-                    n = bs.readFloat();
-                    break;
+                    return Float.intBitsToFloat(readIntFast());
                 default:
                     throw new TarsDecodeException("type mismatch.");
             }
@@ -318,19 +742,15 @@ public final class TarsInputStream {
     }
 
     public double read(double n, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.ZERO_TAG:
-                    n = 0;
-                    break;
+                    return 0D;
                 case TarsStructBase.FLOAT:
-                    n = bs.readFloat();
-                    break;
+                    return Float.intBitsToFloat(readIntFast());
                 case TarsStructBase.DOUBLE:
-                    n = bs.readDouble();
-                    break;
+                    return Double.longBitsToDouble(readLongFast());
                 default:
                     throw new TarsDecodeException("type mismatch.");
             }
@@ -341,25 +761,23 @@ public final class TarsInputStream {
     }
 
     public String readByteString(String s, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.STRING1: {
-                    int len = bs.readByte();
-                    if (len < 0) len += 256;
+                    int len = readByteFast() & 0xff;
+                    ensureReadable(len);
                     byte[] ss = new byte[len];
-                    //bs.get(ss);
-                    bs.readBytes(ss);
+                    readBytesInto(ss);
                     s = HexUtil.bytes2HexStr(ss);
                 }
                 break;
                 case TarsStructBase.STRING4: {
-                    int len = bs.readInt();
-                    if (len > TarsStructBase.MAX_STRING_LENGTH || len < 0)
+                    int len = readIntFast();
+                    if (len > TarsStructBase.MAX_STRING_LENGTH || len < 0 || len > remaining())
                         throw new TarsDecodeException("String too long: " + len);
                     byte[] ss = new byte[len];
-                    bs.readBytes(ss);
+                    readBytesInto(ss);
                     s = HexUtil.bytes2HexStr(ss);
                 }
                 break;
@@ -372,32 +790,28 @@ public final class TarsInputStream {
         return s;
     }
 
-    public String read(String s, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
-                case TarsStructBase.STRING1: {
-                    int len = bs.readByte();
-                    if (len < 0) len += 256;
-                    byte[] ss = new byte[len];
-                    bs.readBytes(ss);
-                    s = new String(ss, sServerEncoding);
-                }
-                break;
-                case TarsStructBase.STRING4: {
-                    int len = bs.readInt();
-                    if (len > TarsStructBase.MAX_STRING_LENGTH || len < 0)
-                        throw new TarsDecodeException("String too long: " + len);
-                    byte[] ss = new byte[len];
-                    //bs.get(ss);
-                    bs.readBytes(ss);
-                    s = new String(ss, sServerEncoding);
-                }
-                break;
-                default:
-                    throw new TarsDecodeException("type mismatch.");
+    private String readStringValue(byte type) {
+        switch (type) {
+            case TarsStructBase.STRING1: {
+                int len = readByteFast() & 0xff;
+                return readStringPayload(len);
             }
+            case TarsStructBase.STRING4: {
+                int len = readIntFast();
+                if (len > TarsStructBase.MAX_STRING_LENGTH || len < 0 || len > remaining()) {
+                    throw new TarsDecodeException("String too long: " + len);
+                }
+                return readStringPayload(len);
+            }
+            default:
+                throw new TarsDecodeException("type mismatch.");
+        }
+    }
+
+    public String read(String s, int tag, boolean isRequire) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            return readStringValue(type);
         } else if (isRequire) {
             throw new TarsDecodeException("require field not exist.");
         }
@@ -405,37 +819,13 @@ public final class TarsInputStream {
     }
 
     public String readString(int tag, boolean isRequire) {
-        String s = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
-                case TarsStructBase.STRING1: {
-                    int len = bs.readByte();
-                    if (len < 0) len += 256;
-                    byte[] ss = new byte[len];
-                    //bs.get(ss);
-                    bs.readBytes(ss);
-                    s = new String(ss, sServerEncoding);
-                }
-                break;
-                case TarsStructBase.STRING4: {
-                    int len = bs.readInt();
-                    if (len > TarsStructBase.MAX_STRING_LENGTH || len < 0)
-                        throw new TarsDecodeException("String too long: " + len);
-                    byte[] ss = new byte[len];
-                    //bs.get(ss);
-                    bs.readBytes(ss);
-                    s = new String(ss, sServerEncoding);
-                }
-                break;
-                default:
-                    throw new TarsDecodeException("type mismatch.");
-            }
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            return readStringValue(type);
         } else if (isRequire) {
             throw new TarsDecodeException("require field not exist.");
         }
-        return s;
+        return null;
     }
 
     public String[] read(String[] s, int tag, boolean isRequire) {
@@ -443,66 +833,135 @@ public final class TarsInputStream {
     }
 
     public Map<String, String> readStringMap(int tag, boolean isRequire) {
-        HashMap<String, String> mr = new HashMap<String, String>();
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
-                case TarsStructBase.MAP: {
-                    int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
-                    for (int i = 0; i < size; ++i) {
-                        String k = readString(0, true);
-                        String v = readString(1, true);
-                        mr.put(k, v);
-                    }
-                }
-                break;
-                default:
-                    throw new TarsDecodeException("type mismatch.");
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            if (type != TarsStructBase.MAP) {
+                throw new TarsDecodeException("type mismatch.");
             }
+            int size = read(0, 0, true);
+            if (size < 0 || size > remaining()) {
+                throw new TarsDecodeException("size invalid: " + size);
+            }
+            if (size == 0) {
+                return new HashMap<String, String>();
+            }
+            HashMap<String, String> mr = HashMap.newHashMap(size);
+            for (int i = 0; i < size; ++i) {
+                String k = readString(0, true);
+                String v = readString(1, true);
+                mr.put(k, v);
+            }
+            return mr;
         } else if (isRequire) {
             throw new TarsDecodeException("require field not exist.");
         }
-        return mr;
+        return new HashMap<String, String>();
     }
 
+    @SuppressWarnings("unchecked")
     public <K, V> HashMap<K, V> readMap(Map<K, V> m, int tag, boolean isRequire) {
-        return (HashMap<K, V>) readMap(new HashMap<K, V>(), m, tag, isRequire);
+        HashMap<K, V> mr = readMapOrNull(m, tag, isRequire);
+        return mr != null ? mr : new HashMap<K, V>();
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private <K, V> Map<K, V> readMap(Map<K, V> mr, Map<K, V> m, int tag, boolean isRequire) {
+    HashMap readMapOrNull(Map m, int tag, boolean isRequire) {
         if (m == null || m.isEmpty()) {
             return new HashMap();
         }
-
-        Iterator<Map.Entry<K, V>> it = m.entrySet().iterator();
-        Map.Entry<K, V> en = it.next();
-        K mk = en.getKey();
-        V mv = en.getValue();
-
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
-                case TarsStructBase.MAP: {
-                    int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            if (type != TarsStructBase.MAP) {
+                throw new TarsDecodeException("type mismatch.");
+            }
+            int size = read(0, 0, true);
+            if (size < 0 || size > remaining()) {
+                throw new TarsDecodeException("size invalid: " + size);
+            }
+            if (size == 0) {
+                return new HashMap();
+            }
+            if (m == TarsHelper.STAMP_MAP) {
+                HashMap<String, String> mr = HashMap.newHashMap(size);
+                for (int i = 0; i < size; ++i) {
+                    mr.put(readString(0, true), readString(1, true));
+                }
+                return mr;
+            }
+            Iterator<Map.Entry> it = m.entrySet().iterator();
+            Map.Entry en = it.next();
+            Object mk = en.getKey();
+            Object mv = en.getValue();
+            HashMap mr = HashMap.newHashMap(size);
+            if (mk instanceof String) {
+                if (mv instanceof String) {
                     for (int i = 0; i < size; ++i) {
-                        K k = (K) read(mk, 0, true);
-                        V v = (V) read(mv, 1, true);
-                        mr.put(k, v);
+                        mr.put(readString(0, true), readString(1, true));
+                    }
+                } else if (mv instanceof TarsStructBase) {
+                    TarsStructBase proto = (TarsStructBase) mv;
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(readString(0, true), read(proto, 1, true));
+                    }
+                } else if (mv instanceof byte[]) {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(readString(0, true), read((byte[]) null, 1, true));
+                    }
+                } else if (mv instanceof Integer) {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(readString(0, true), Integer.valueOf(read(0, 1, true)));
+                    }
+                } else {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(readString(0, true), read(mv, 1, true));
                     }
                 }
-                break;
-                default:
-                    throw new TarsDecodeException("type mismatch.");
+            } else if (mk instanceof Integer) {
+                if (mv instanceof TarsStructBase) {
+                    TarsStructBase proto = (TarsStructBase) mv;
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Integer.valueOf(read(0, 0, true)), read(proto, 1, true));
+                    }
+                } else if (mv instanceof String) {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Integer.valueOf(read(0, 0, true)), readString(1, true));
+                    }
+                } else if (mv instanceof Integer) {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Integer.valueOf(read(0, 0, true)), Integer.valueOf(read(0, 1, true)));
+                    }
+                } else {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Integer.valueOf(read(0, 0, true)), read(mv, 1, true));
+                    }
+                }
+            } else if (mk instanceof Long) {
+                if (mv instanceof TarsStructBase) {
+                    TarsStructBase proto = (TarsStructBase) mv;
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Long.valueOf(read(0L, 0, true)), read(proto, 1, true));
+                    }
+                } else if (mv instanceof String) {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Long.valueOf(read(0L, 0, true)), readString(1, true));
+                    }
+                } else {
+                    for (int i = 0; i < size; ++i) {
+                        mr.put(Long.valueOf(read(0L, 0, true)), read(mv, 1, true));
+                    }
+                }
+            } else {
+                for (int i = 0; i < size; ++i) {
+                    Object k = read(mk, 0, true);
+                    Object v = read(mv, 1, true);
+                    mr.put(k, v);
+                }
             }
+            return mr;
         } else if (isRequire) {
             throw new TarsDecodeException("require field not exist.");
         }
-        return mr;
+        return null;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -538,13 +997,12 @@ public final class TarsInputStream {
                                 skip(8);
                                 break;
                             case TarsStructBase.STRING1: {
-                                int len = bs.readByte();
-                                if (len < 0) len += 256;
+                                int len = readByteFast() & 0xff;
                                 skip(len);
                             }
                             break;
                             case TarsStructBase.STRING4: {
-                                skip(bs.readInt());
+                                skip(readIntFast());
                             }
                             break;
                             case TarsStructBase.MAP: {
@@ -568,7 +1026,7 @@ public final class TarsInputStream {
                                 }
                                 break;
                             case TarsStructBase.ZERO_TAG:
-                                lr.add(new Integer(0));
+                                lr.add(Integer.valueOf(0));
                                 break;
                             default:
                                 throw new TarsDecodeException("type mismatch.");
@@ -587,16 +1045,15 @@ public final class TarsInputStream {
 
     public boolean[] read(boolean[] l, int tag, boolean isRequire) {
         boolean[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
                     lr = new boolean[size];
                     for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                        lr[i] = read(false, 0, true);
                     break;
                 }
                 default:
@@ -608,32 +1065,94 @@ public final class TarsInputStream {
         return lr;
     }
 
-    public byte[] read(byte[] l, int tag, boolean isRequire) {
-        byte[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+    /**
+     * Read a {@code vector<byte>} field as a zero-copy {@link ByteBuf} slice when encoded as
+     * {@code SIMPLE_LIST} (the standard Tars wire format), falling back to a wrapped heap buffer
+     * only for legacy {@code LIST} of {@code BYTE}.
+     * <p>
+     * The returned slice shares memory with this stream's underlying {@link ByteBuf}; callers must
+     * finish reading or explicitly copy it before the underlying Netty buffer is released/recycled.
+     */
+    public ByteBuf readBytesSlice(int tag, boolean isRequire) {
+        byte outerType = skipToTagAndReadType(tag);
+        if (outerType >= 0) {
+            switch (outerType) {
                 case TarsStructBase.SIMPLE_LIST: {
-                    HeadData hh = new HeadData();
-                    readHead(hh);
-                    if (hh.type != TarsStructBase.BYTE) {
-                        throw new TarsDecodeException("type mismatch, tag: " + tag + ", type: " + hd.type + ", " + hh.type);
+                    byte innerType = readHeadType();
+                    if (innerType != TarsStructBase.BYTE) {
+                        throw new TarsDecodeException("type mismatch, tag: " + tag + ", type: " + outerType + ", " + innerType);
                     }
                     int size = read(0, 0, true);
-                    if (size < 0)
-                        throw new TarsDecodeException("invalid size, tag: " + tag + ", type: " + hd.type + ", " + hh.type + ", size: " + size);
-                    lr = new byte[size];
-                    //bs.get(lr);
-                    bs.readBytes(lr);
+                    if (size < 0 || size > remaining()) {
+                        throw new TarsDecodeException("invalid size, tag: " + tag + ", type: " + outerType + ", " + innerType + ", size: " + size);
+                    }
+                    if (size == 0) {
+                        return Unpooled.EMPTY_BUFFER;
+                    }
+                    if (this.baseAddr != 0L) {
+                        int p = this.pos;
+                        this.pos = p + size;
+                        if (this.bs == null && this.baseObj instanceof byte[]) {
+                            return Unpooled.wrappedBuffer((byte[]) this.baseObj, p, size);
+                        }
+                        return this.bs.slice(p, size);
+                    }
+                    return bs.readSlice(size);
+                }
+                case TarsStructBase.LIST: {
+                    int size = read(0, 0, true);
+                    if (size < 0 || size > remaining()) {
+                        throw new TarsDecodeException("size invalid: " + size);
+                    }
+                    if (size == 0) {
+                        return Unpooled.EMPTY_BUFFER;
+                    }
+                    byte[] lr = new byte[size];
+                    for (int i = 0; i < size; ++i) {
+                        lr[i] = read((byte) 0, 0, true);
+                    }
+                    return Unpooled.wrappedBuffer(lr);
+                }
+                default:
+                    throw new TarsDecodeException("type mismatch.");
+            }
+        } else if (isRequire) {
+            throw new TarsDecodeException("require field not exist.");
+        }
+        return null;
+    }
+
+    public byte[] read(byte[] l, int tag, boolean isRequire) {
+        byte[] lr = null;
+        byte outerType = skipToTagAndReadType(tag);
+        if (outerType >= 0) {
+            switch (outerType) {
+                case TarsStructBase.SIMPLE_LIST: {
+                    byte innerType = readHeadType();
+                    if (innerType != TarsStructBase.BYTE) {
+                        throw new TarsDecodeException("type mismatch, tag: " + tag + ", type: " + outerType + ", " + innerType);
+                    }
+                    int size = read(0, 0, true);
+                    if (size < 0 || size > remaining())
+                        throw new TarsDecodeException("invalid size, tag: " + tag + ", type: " + outerType + ", " + innerType + ", size: " + size);
+                    if (size == 0) {
+                        lr = EMPTY_BYTES;
+                    } else {
+                        lr = new byte[size];
+                        readBytesInto(lr);
+                    }
                     break;
                 }
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
-                    lr = new byte[size];
-                    for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
+                    if (size == 0) {
+                        lr = EMPTY_BYTES;
+                    } else {
+                        lr = new byte[size];
+                        for (int i = 0; i < size; ++i)
+                            lr[i] = read((byte) 0, 0, true);
+                    }
                     break;
                 }
                 default:
@@ -647,16 +1166,15 @@ public final class TarsInputStream {
 
     public short[] read(short[] l, int tag, boolean isRequire) {
         short[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
                     lr = new short[size];
                     for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                        lr[i] = read((short) 0, 0, true);
                     break;
                 }
                 default:
@@ -670,16 +1188,15 @@ public final class TarsInputStream {
 
     public int[] read(int[] l, int tag, boolean isRequire) {
         int[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
                     lr = new int[size];
                     for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                        lr[i] = read(0, 0, true);
                     break;
                 }
                 default:
@@ -693,16 +1210,15 @@ public final class TarsInputStream {
 
     public long[] read(long[] l, int tag, boolean isRequire) {
         long[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
                     lr = new long[size];
                     for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                        lr[i] = read(0L, 0, true);
                     break;
                 }
                 default:
@@ -716,16 +1232,15 @@ public final class TarsInputStream {
 
     public float[] read(float[] l, int tag, boolean isRequire) {
         float[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
                     lr = new float[size];
                     for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                        lr[i] = read(0F, 0, true);
                     break;
                 }
                 default:
@@ -739,16 +1254,15 @@ public final class TarsInputStream {
 
     public double[] read(double[] l, int tag, boolean isRequire) {
         double[] lr = null;
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            switch (type) {
                 case TarsStructBase.LIST: {
                     int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
+                    if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
                     lr = new double[size];
                     for (int i = 0; i < size; ++i)
-                        lr[i] = read(lr[0], 0, true);
+                        lr[i] = read(0D, 0, true);
                     break;
                 }
                 default:
@@ -765,35 +1279,64 @@ public final class TarsInputStream {
         return readArrayImpl(l[0], tag, isRequire);
     }
 
+    @SuppressWarnings("unchecked")
     public <T> List<T> readArray(List<T> l, int tag, boolean isRequire) {
         if (l == null || l.isEmpty()) {
             return new ArrayList<T>();
         }
-        T[] tt = readArrayImpl(l.get(0), tag, isRequire);
-        if (tt == null) return null;
-        ArrayList<T> ll = new ArrayList<T>(Arrays.asList(tt));
-        return ll;
+        T mt = l.get(0);
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            if (type != TarsStructBase.LIST) {
+                throw new TarsDecodeException("type mismatch.");
+            }
+            int size = read(0, 0, true);
+            if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
+            ArrayList<T> ll = new ArrayList<T>(size);
+            if (mt instanceof Integer) {
+                for (int i = 0; i < size; ++i) {
+                    ll.add((T) Integer.valueOf(read(0, 0, true)));
+                }
+            } else if (mt instanceof String) {
+                for (int i = 0; i < size; ++i) {
+                    ll.add((T) readString(0, true));
+                }
+            } else if (mt instanceof TarsStructBase) {
+                TarsStructBase proto = (TarsStructBase) mt;
+                for (int i = 0; i < size; ++i) {
+                    ll.add((T) read(proto, 0, true));
+                }
+            } else if (mt instanceof Long) {
+                for (int i = 0; i < size; ++i) {
+                    ll.add((T) Long.valueOf(read(0L, 0, true)));
+                }
+            } else {
+                for (int i = 0; i < size; ++i) {
+                    ll.add((T) read(mt, 0, true));
+                }
+            }
+            return ll;
+        } else if (isRequire) {
+            throw new TarsDecodeException("require field not exist.");
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
     private <T> T[] readArrayImpl(T mt, int tag, boolean isRequire) {
-        if (skipToTag(tag)) {
-            HeadData hd = new HeadData();
-            readHead(hd);
-            switch (hd.type) {
-                case TarsStructBase.LIST: {
-                    int size = read(0, 0, true);
-                    if (size < 0) throw new TarsDecodeException("size invalid: " + size);
-                    T[] lr = (T[]) Array.newInstance(mt.getClass(), size);
-                    for (int i = 0; i < size; ++i) {
-                        T t = (T) read(mt, 0, true);
-                        lr[i] = t;
-                    }
-                    return lr;
-                }
-                default:
-                    throw new TarsDecodeException("type mismatch.");
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            if (type != TarsStructBase.LIST) {
+                throw new TarsDecodeException("type mismatch.");
             }
+            int size = read(0, 0, true);
+            if (size < 0 || size > remaining()) throw new TarsDecodeException("size invalid: " + size);
+            T[] lr = (T[]) Array.newInstance(mt.getClass(), size);
+            for (int i = 0; i < size; ++i) {
+                T t = (T) read(mt, 0, true);
+                lr[i] = t;
+            }
+            return lr;
         } else if (isRequire) {
             throw new TarsDecodeException("require field not exist.");
         }
@@ -802,16 +1345,14 @@ public final class TarsInputStream {
 
     public TarsStructBase directRead(TarsStructBase o, int tag, boolean isRequire) {
         TarsStructBase ref = null;
-        if (skipToTag(tag)) {
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            if (type != TarsStructBase.STRUCT_BEGIN) throw new TarsDecodeException("type mismatch.");
             try {
                 ref = o.newInit();
             } catch (Exception e) {
                 throw new TarsDecodeException(e.getMessage());
             }
-
-            HeadData hd = new HeadData();
-            readHead(hd);
-            if (hd.type != TarsStructBase.STRUCT_BEGIN) throw new TarsDecodeException("type mismatch.");
             ref.readFrom(this);
             skipToStructEnd();
         } else if (isRequire) {
@@ -820,18 +1361,20 @@ public final class TarsInputStream {
         return ref;
     }
 
+    @SuppressWarnings("deprecation")
     public TarsStructBase read(TarsStructBase o, int tag, boolean isRequire) {
         TarsStructBase ref = null;
-        if (skipToTag(tag)) {
-            try {
-                ref = o.getClass().newInstance();
-            } catch (Exception e) {
-                throw new TarsDecodeException(e.getMessage());
+        byte type = skipToTagAndReadType(tag);
+        if (type >= 0) {
+            if (type != TarsStructBase.STRUCT_BEGIN) throw new TarsDecodeException("type mismatch.");
+            ref = o.newInit();
+            if (ref == null) {
+                try {
+                    ref = o.getClass().newInstance();
+                } catch (Exception e) {
+                    throw new TarsDecodeException(e.getMessage());
+                }
             }
-
-            HeadData hd = new HeadData();
-            readHead(hd);
-            if (hd.type != TarsStructBase.STRUCT_BEGIN) throw new TarsDecodeException("type mismatch.");
             ref.readFrom(this);
             skipToStructEnd();
         } else if (isRequire) {
@@ -844,33 +1387,34 @@ public final class TarsInputStream {
         return readArray(o, tag, isRequire);
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public <T> Object read(T o, int tag, boolean isRequire) {
-        if (o instanceof Byte) {
-            return Byte.valueOf(read((byte) 0x0, tag, isRequire));
-        } else if (o instanceof Boolean) {
-            return Boolean.valueOf(read(false, tag, isRequire));
-        } else if (o instanceof Short) {
-            return Short.valueOf(read((short) 0, tag, isRequire));
-        } else if (o instanceof Integer) {
-            int i = read((int) 0, tag, isRequire);
-            return Integer.valueOf(i);
-        } else if (o instanceof Long) {
-            return Long.valueOf(read((long) 0, tag, isRequire));
-        } else if (o instanceof Float) {
-            return Float.valueOf(read((float) 0, tag, isRequire));
-        } else if (o instanceof Double) {
-            return Double.valueOf(read((double) 0, tag, isRequire));
+        if (o instanceof TarsStructBase) {
+            return read((TarsStructBase) o, tag, isRequire);
         } else if (o instanceof String) {
             return readString(tag, isRequire);
+        } else if (o instanceof Integer) {
+            return Integer.valueOf(read(0, tag, isRequire));
+        } else if (o instanceof Long) {
+            return Long.valueOf(read(0L, tag, isRequire));
         } else if (o instanceof Map) {
             return readMap((Map) o, tag, isRequire);
         } else if (o instanceof List) {
             return readArray((List) o, tag, isRequire);
-        } else if (o instanceof TarsStructBase) {
-            return read((TarsStructBase) o, tag, isRequire);
+        } else if (o instanceof byte[]) {
+            return read((byte[]) null, tag, isRequire);
+        } else if (o instanceof Boolean) {
+            return Boolean.valueOf(read(false, tag, isRequire));
+        } else if (o instanceof Byte) {
+            return Byte.valueOf(read((byte) 0x0, tag, isRequire));
+        } else if (o instanceof Short) {
+            return Short.valueOf(read((short) 0, tag, isRequire));
+        } else if (o instanceof Float) {
+            return Float.valueOf(read(0F, tag, isRequire));
+        } else if (o instanceof Double) {
+            return Double.valueOf(read(0D, tag, isRequire));
         } else if (o.getClass().isArray()) {
-            if (o instanceof byte[] || o instanceof Byte[]) {
+            if (o instanceof Byte[]) {
                 return read((byte[]) null, tag, isRequire);
             } else if (o instanceof boolean[]) {
                 return read((boolean[]) null, tag, isRequire);
@@ -901,10 +1445,30 @@ public final class TarsInputStream {
 
 
     public ByteBuf getBs() {
+        if (this.baseAddr != 0L) {
+            if (this.bs == null && this.baseObj instanceof byte[]) {
+                this.bs = Unpooled.wrappedBuffer((byte[]) this.baseObj);
+            }
+            if (this.bs != null) {
+                this.bs.readerIndex(this.pos);
+            }
+            this.baseAddr = 0L;
+            this.baseObj = null;
+        }
         return this.bs;
     }
 
     public byte[] toByteArray() {
+        long base = this.baseAddr;
+        if (base != 0L) {
+            int len = this.limit - this.pos;
+            byte[] byteArrays = new byte[len];
+            if (len > 0) {
+                UNSAFE.copyMemory(this.baseObj, base + this.pos, byteArrays, ARRAY_BYTE_BASE_OFFSET, len);
+                this.pos = this.limit;
+            }
+            return byteArrays;
+        }
         final byte[] byteArrays = new byte[bs.readableBytes()];
         bs.readBytes(byteArrays);
         return byteArrays;

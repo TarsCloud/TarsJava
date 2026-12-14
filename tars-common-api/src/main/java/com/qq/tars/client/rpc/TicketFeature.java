@@ -1,20 +1,19 @@
 package com.qq.tars.client.rpc;
 
-import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import io.netty.channel.Channel;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 
-public class TicketFeature extends CompletableFuture<Object> {
+public class TicketFeature extends CompletableFuture<Response> {
     public static final int DEFAULT_TICKET_NUMBER = -1;
     private Response response = null;
     private final Request request;
     private final Channel channel;
     private final int id;
     protected long timeout = 1000;
-    private static final Map<Integer, TicketFeature> featureMap = new ConcurrentHashMap<>();
+    private static final Map<Integer, TicketFeature> featureMap = new ConcurrentHashMap<>(1024);
     Future<?> timeoutFuture;
 
     public Future<?> getTimeoutFuture() {
@@ -31,27 +30,42 @@ public class TicketFeature extends CompletableFuture<Object> {
         this.timeout = timeout;
         this.channel = channel;
         this.id = request.getRequestId();
-        featureMap.put(request.getRequestId(), this);
+        featureMap.put(this.id, this);
     }
 
 
     public static TicketFeature createFeature(Channel channel, Request request, int timeout) {
-        TicketFeature ticketFeature = new TicketFeature(channel, request, timeout);
-        return ticketFeature;
+        return new TicketFeature(channel, request, timeout);
     }
 
     public static TicketFeature getFeature(int requestId) {
         return featureMap.get(requestId);
     }
 
+    public static TicketFeature removeFeature(int requestId) {
+        return featureMap.remove(requestId);
+    }
+
+    public static void failChannelFeatures(Channel channel, Throwable cause) {
+        if (channel == null) {
+            return;
+        }
+        featureMap.entrySet().removeIf(entry -> {
+            TicketFeature feature = entry.getValue();
+            if (feature != null && feature.getChannel() == channel) {
+                feature.completeExceptionally(cause);
+                return true;
+            }
+            return false;
+        });
+    }
+
     public void received(Response response) {
         if (response == null) {
             throw new RuntimeException("response is null!");
         }
-
-        TarsServantResponse tarsResponse = (TarsServantResponse) response;
-        this.complete(tarsResponse);
-
+        this.response = response;
+        this.complete(response);
     }
 
     public Response getResponse() {
@@ -84,6 +98,7 @@ public class TicketFeature extends CompletableFuture<Object> {
 
 
     public void cancel() {
+        featureMap.remove(this.id, this);
         this.cancel(true);
     }
 }

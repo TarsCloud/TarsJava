@@ -20,6 +20,7 @@ import com.qq.tars.protocol.tars.TarsStructBase;
 import io.netty.buffer.ByteBuf;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -63,7 +64,16 @@ public final class TarsUtil {
     }
 
     public static boolean equals(Object l, Object r) {
-        return Objects.equals(l, r);
+        if (l == r) {
+            return true;
+        }
+        if (l == null || r == null) {
+            return false;
+        }
+        if (l.getClass().isArray() && r.getClass().isArray()) {
+            return Objects.deepEquals(l, r);
+        }
+        return l.equals(r);
     }
 
     public static int compareTo(boolean l, boolean r) {
@@ -347,7 +357,7 @@ public final class TarsUtil {
                 } else if (object instanceof TarsStructBase[]) {
                     return hashCode((TarsStructBase[]) object);
                 } else {
-                    return hashCode((Object[]) object);
+                    return Arrays.deepHashCode((Object[]) object);
                 }
             } else if (object instanceof TarsStructBase) {
                 return object.hashCode();

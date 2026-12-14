@@ -24,23 +24,26 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Date;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.LongAdder;
 
 public class ServantInvokerAliveStat {
     private static final Logger logger = LoggerFactory.getClientLogger();
 
     private final String identity;
     private final AtomicBoolean lastCallSuccess = new AtomicBoolean(true);
-    private long timeout_startTime = 0;
+    private final LongAdder successCount = new LongAdder();
+    private volatile long timeout_startTime = 0;
     private long frequencyFailInvoke = 0;
     private long frequencyFailInvoke_startTime = 0;
     private long timeoutCount = 0;
     private long failedCount = 0;
-    private long successCount = 0;
     private boolean netConnectTimeout = false;
-    private boolean alive = true;
-    private long lastRetryTime = 0;
+    private volatile boolean alive = true;
+    private volatile long lastRetryTime = 0;
+    private volatile boolean cleanSuccessState = false;
 
     ServantInvokerAliveStat(String identity) {
         this.identity = identity;
@@ -50,59 +53,81 @@ public class ServantInvokerAliveStat {
         return alive;
     }
 
-    public synchronized void onCallFinished(int ret, ServantProxyConfig config) {
+    public void onCallFinished(int ret, ServantProxyConfig config) {
+        onCallFinished(ret, config, System.currentTimeMillis());
+    }
+
+    public void onCallFinished(int ret, ServantProxyConfig config, long now) {
+        if (ret == Constants.INVOKE_STATUS_SUCC && cleanSuccessState) {
+            long start = timeout_startTime;
+            if (now <= start + config.getCheckInterval()) {
+                successCount.increment();
+                return;
+            }
+        }
+        onCallFinishedSlow(ret, config, now);
+    }
+
+    private synchronized void onCallFinishedSlow(int ret, ServantProxyConfig config, long now) {
         if (ret == Constants.INVOKE_STATUS_SUCC) {
             frequencyFailInvoke = 0;
             frequencyFailInvoke_startTime = 0;
-            lastCallSuccess.set(true);
-            netConnectTimeout = false;
-            successCount++;
-        } else if (ret == Constants.INVOKE_STATUS_TIMEOUT) {
             if (!lastCallSuccess.get()) {
-                frequencyFailInvoke++;
-            } else {
-                lastCallSuccess.set(false);
-                frequencyFailInvoke = 1;
-                frequencyFailInvoke_startTime = System.currentTimeMillis();
+                lastCallSuccess.set(true);
             }
             netConnectTimeout = false;
-            timeoutCount++;
-        } else if (ret == Constants.INVOKE_STATUS_EXEC) {
-            if (!lastCallSuccess.get()) {
-                frequencyFailInvoke++;
-            } else {
-                lastCallSuccess.set(false);
-                frequencyFailInvoke = 1;
-                frequencyFailInvoke_startTime = System.currentTimeMillis();
+            successCount.increment();
+        } else {
+            cleanSuccessState = false;
+            if (ret == Constants.INVOKE_STATUS_TIMEOUT) {
+                if (!lastCallSuccess.get()) {
+                    frequencyFailInvoke++;
+                } else {
+                    lastCallSuccess.set(false);
+                    frequencyFailInvoke = 1;
+                    frequencyFailInvoke_startTime = now;
+                }
+                netConnectTimeout = false;
+                timeoutCount++;
+            } else if (ret == Constants.INVOKE_STATUS_EXEC) {
+                if (!lastCallSuccess.get()) {
+                    frequencyFailInvoke++;
+                } else {
+                    lastCallSuccess.set(false);
+                    frequencyFailInvoke = 1;
+                    frequencyFailInvoke_startTime = now;
+                }
+                netConnectTimeout = false;
+                failedCount++;
+            } else if (ret == Constants.INVOKE_STATUS_NETCONNECTTIMEOUT) {
+                netConnectTimeout = true;
             }
-            netConnectTimeout = false;
-            failedCount++;
-        } else if (ret == Constants.INVOKE_STATUS_NETCONNECTTIMEOUT) {
-            netConnectTimeout = true;
         }
 
-        if ((timeout_startTime + config.getCheckInterval()) < System.currentTimeMillis()) {
+        if ((timeout_startTime + config.getCheckInterval()) < now) {
             timeoutCount = 0;
             failedCount = 0;
-            successCount = 0;
-            timeout_startTime = System.currentTimeMillis();
+            successCount.reset();
+            timeout_startTime = now;
         }
 
         if (alive) {
-            long totalCount = timeoutCount + failedCount + successCount;
             if (timeoutCount >= config.getMinTimeoutInvoke()) {
-                double radio = div(timeoutCount, totalCount, 2);
+                long totalCount = timeoutCount + failedCount + successCount.sum();
+                double radio = totalCount > 0 ? div(timeoutCount, totalCount, 2) : 0.0;
                 if (radio > config.getFrequenceFailRadio()) {
                     alive = false;
-                    lastRetryTime = System.currentTimeMillis();
+                    cleanSuccessState = false;
+                    lastRetryTime = now;
                     logger.info(identity + "|alive=false|radio=" + radio + "|" + toString());
                 }
             }
 
             if (alive) {
-                if (frequencyFailInvoke >= config.getFrequenceFailInvoke() && (frequencyFailInvoke_startTime + 5000) > System.currentTimeMillis()) {
+                if (frequencyFailInvoke >= config.getFrequenceFailInvoke() && (frequencyFailInvoke_startTime + 5000) > now) {
                     alive = false;
-                    lastRetryTime = System.currentTimeMillis();
+                    cleanSuccessState = false;
+                    lastRetryTime = now;
                     logger.log(Level.INFO, "{0}|alive=false|frequenceFailInvoke={1}|{2}", new Object[]{identity, frequencyFailInvoke, toString()});
                 }
             }
@@ -110,7 +135,8 @@ public class ServantInvokerAliveStat {
             if (alive) {
                 if (netConnectTimeout) {
                     alive = false;
-                    lastRetryTime = System.currentTimeMillis();
+                    cleanSuccessState = false;
+                    lastRetryTime = now;
                     logger.log(Level.INFO, "{0}|alive=false|netConnectTimeout|{1}", new Object[]{identity, toString()});
                 }
             }
@@ -118,6 +144,16 @@ public class ServantInvokerAliveStat {
             if (ret == Constants.INVOKE_STATUS_SUCC) {
                 alive = true;
             }
+        }
+
+        if (ret == Constants.INVOKE_STATUS_SUCC
+                && alive
+                && timeoutCount == 0
+                && failedCount == 0
+                && frequencyFailInvoke == 0
+                && !netConnectTimeout
+                && timeout_startTime > 0) {
+            cleanSuccessState = true;
         }
     }
 
@@ -134,7 +170,7 @@ public class ServantInvokerAliveStat {
         build.append("lastCallSucc:").append(lastCallSuccess.get()).append("|");
         build.append("timeoutCount:").append(timeoutCount).append("|");
         build.append("failedCount:").append(failedCount).append("|");
-        build.append("succCount:").append(successCount).append("|");
+        build.append("succCount:").append(successCount.sum()).append("|");
         build.append("available:").append(alive).append("|");
         build.append("netConnectTimeout:").append(netConnectTimeout).append("|");
 
@@ -151,6 +187,6 @@ public class ServantInvokerAliveStat {
         }
         BigDecimal b1 = new BigDecimal(Double.toString(v1));
         BigDecimal b2 = new BigDecimal(Double.toString(v2));
-        return b1.divide(b2, scale, BigDecimal.ROUND_HALF_UP).doubleValue();
+        return b1.divide(b2, scale, RoundingMode.HALF_UP).doubleValue();
     }
 }

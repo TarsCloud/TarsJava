@@ -30,18 +30,16 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
 
 public final class ScheduledExecutorManager implements ScheduledExecutorService {
 
     private final static ScheduledExecutorManager instance = new ScheduledExecutorManager();
 
-    private ScheduledThreadPoolExecutor taskExecutor = new ScheduledThreadPoolExecutor(4);
-    private final Lock lock = new ReentrantLock();
+    private final ScheduledThreadPoolExecutor taskExecutor = new ScheduledThreadPoolExecutor(4);
 
     private ScheduledExecutorManager() {
         this.taskExecutor.setThreadFactory(new TaskThreadFactory("tars-schedule-executor-"));
+        this.taskExecutor.setRemoveOnCancelPolicy(true);
     }
 
     public static ScheduledExecutorManager getInstance() {
@@ -142,15 +140,9 @@ public final class ScheduledExecutorManager implements ScheduledExecutorService 
     }
 
     private void checkMaxSize() throws RejectedExecutionException {
-        int count = taskExecutor.getQueue().size();
-        lock.lock();
-        try {
-            int maxQueueSize = Constants.default_background_queuesize;
-            if (count >= maxQueueSize) {
-                throw new RejectedExecutionException("the queue is full, the max queue size is " + maxQueueSize);
-            }
-        } finally {
-            lock.unlock();
+        int maxQueueSize = Constants.default_background_queuesize;
+        if (taskExecutor.getQueue().size() >= maxQueueSize) {
+            throw new RejectedExecutionException("the queue is full, the max queue size is " + maxQueueSize);
         }
     }
 }

@@ -41,18 +41,14 @@ public final class InvokeStatHelper {
 
     public ProxyStat addProxyStat(String objectName) {
         ProxyStat statTool = proxyStats.get(objectName);
-        if (statTool == null){
-            proxyStats.putIfAbsent(objectName, new ProxyStat());
+        if (statTool != null) {
+            return statTool;
         }
-        return proxyStats.get(objectName);
+        return proxyStats.computeIfAbsent(objectName, k -> new ProxyStat());
     }
 
     public ProxyStat getProxyStat(String objectName) {
-        ProxyStat tool = proxyStats.get(objectName);
-        if (tool == null) {
-            tool = addProxyStat(objectName);
-        }
-        return tool;
+        return addProxyStat(objectName);
     }
 
     public ConcurrentHashMap<String, ProxyStat> getProxyStats() {

@@ -22,32 +22,26 @@ import com.qq.tars.common.util.CommonUtils;
 import com.qq.tars.common.util.Constants;
 import com.qq.tars.common.util.VirtualThreadSupport;
 import com.qq.tars.server.config.ServantAdapterConfig;
+import com.qq.tars.transport.DnsResolver;
+import com.qq.tars.transport.TransportConfig;
+import com.qq.tars.transport.netty.NettyTransportSupport;
 import io.netty.bootstrap.ServerBootstrap;
-import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
-import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
-import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollEventLoopGroup;
-import io.netty.channel.epoll.EpollServerSocketChannel;
-import io.netty.channel.kqueue.KQueue;
-import io.netty.channel.kqueue.KQueueEventLoopGroup;
-import io.netty.channel.kqueue.KQueueServerSocketChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.flush.FlushConsolidationHandler;
 import io.netty.handler.timeout.IdleStateHandler;
-import io.netty.util.concurrent.DefaultThreadFactory;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.concurrent.ThreadFactory;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
@@ -62,21 +56,25 @@ public class NettyTransporterServer implements TransporterServer {
 
     private final ServantAdapterConfig servantAdapterConfig;
     private final ChannelHandler channelHandler;
+    private final DnsResolver dnsResolver;
 
-    private final InetSocketAddress serverInetSocketAddress;
+    private volatile InetSocketAddress serverInetSocketAddress;
 
     public NettyTransporterServer(ServantAdapterConfig servantAdapterConfig, ChannelHandler handler) {
+        this(servantAdapterConfig, handler, null);
+    }
+
+    public NettyTransporterServer(
+            ServantAdapterConfig servantAdapterConfig,
+            ChannelHandler handler,
+            DnsResolver dnsResolver) {
         this.servantAdapterConfig = servantAdapterConfig;
         this.channelHandler = handler;
-        this.serverInetSocketAddress = new InetSocketAddress(this.servantAdapterConfig.getEndpoint().host(),
-                this.servantAdapterConfig.getEndpoint().port());
+        this.dnsResolver = dnsResolver;
     }
 
     public void bind() {
-        bootstrap = new ServerBootstrap();
-        final ThreadFactory threadFactoryBoss = new DefaultThreadFactory("NettyServerBoss", true);
-        final ThreadFactory threadFactoryWorker = new DefaultThreadFactory("NettyServerWorker", true);
-        NettyNativeTransportSelector.Transport transport = NettyNativeTransportSelector.current();
+        NettyNativeTransportSelector.Transport transport = NettyTransportSupport.currentTransport();
         if (logger.isLoggable(Level.INFO)) {
             logger.log(Level.INFO, "[tars] server transport={0}", transport);
             if (transport == NettyNativeTransportSelector.Transport.NIO) {
@@ -86,43 +84,56 @@ public class NettyTransporterServer implements TransporterServer {
                 logger.info("[tars] server virtual thread mode enabled");
             }
         }
-        switch (transport) {
-            case EPOLL:
-                bossGroup = new EpollEventLoopGroup(2, threadFactoryBoss);
-                workerGroup = new EpollEventLoopGroup(Constants.DEFAULT_CORE_POOL_SIZE, threadFactoryWorker);
-                bootstrap.channelFactory(() -> new EpollServerSocketChannel());
-                break;
-            case KQUEUE:
-                bossGroup = new KQueueEventLoopGroup(2, threadFactoryBoss);
-                workerGroup = new KQueueEventLoopGroup(Constants.DEFAULT_CORE_POOL_SIZE, threadFactoryWorker);
-                bootstrap.channelFactory(() -> new KQueueServerSocketChannel());
-                break;
-            default:
-                bossGroup = new NioEventLoopGroup(2, threadFactoryBoss);
-                workerGroup = new NioEventLoopGroup(Constants.DEFAULT_CORE_POOL_SIZE, threadFactoryWorker);
-                bootstrap.channelFactory(() -> new NioServerSocketChannel());
-                break;
-        }
+
+        TransportConfig transportConfig = TransportConfig.builder()
+                .bossThreads(2)
+                .ioThreads(Constants.DEFAULT_CORE_POOL_SIZE)
+                .reuseAddress(true)
+                .tcpNoDelay(true)
+                .keepAlive(true)
+                .dnsResolver(dnsResolver)
+                .build();
+
+        bossGroup = NettyTransportSupport.newEventLoopGroup(transportConfig.getBossThreads(), "NettyServerBoss");
+        workerGroup = NettyTransportSupport.newEventLoopGroup(transportConfig.getIoThreads(), "NettyServerWorker");
+
         final NettyServerHandler nettyServerHandler = new NettyServerHandler(servantAdapterConfig, channelHandler);
         remoteChannels = nettyServerHandler.getChannels();
-        bootstrap.group(bossGroup, workerGroup)
-                .option(ChannelOption.SO_REUSEADDR, Boolean.TRUE)
-                .childOption(ChannelOption.TCP_NODELAY, Boolean.TRUE)
-                .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
-                .childHandler(new ChannelInitializer<SocketChannel>() {
+
+        bootstrap = NettyTransportSupport.createServerBootstrap(
+                bossGroup,
+                workerGroup,
+                transportConfig,
+                new ChannelInitializer<SocketChannel>() {
                     @Override
-                    protected void initChannel(SocketChannel ch) throws Exception {
+                    protected void initChannel(SocketChannel ch) {
+                        int idleTimeoutMs = servantAdapterConfig.getEndpoint().timeout() > 0
+                                ? servantAdapterConfig.getEndpoint().timeout()
+                                : 60000;
                         ch.pipeline()
+                                .addLast("flushConsolidation", new FlushConsolidationHandler(256, true))
                                 .addLast("decoder", new TarsDecoder(StandardCharsets.UTF_8, Boolean.TRUE))
                                 .addLast("encoder", new TarsEncoder(StandardCharsets.UTF_8))
-                                .addLast("server-idle-handler", new IdleStateHandler(0, 0, 3000, MILLISECONDS))
+                                .addLast("server-idle-handler", new IdleStateHandler(0, 0, idleTimeoutMs, MILLISECONDS))
                                 .addLast("handler", nettyServerHandler);
                     }
                 });
+
+        try {
+            DnsResolver effectiveResolver = dnsResolver != null ? dnsResolver : NettyTransportSupport.defaultDnsResolver();
+            serverInetSocketAddress = NettyTransportSupport.resolveBindAddress(
+                    servantAdapterConfig.getEndpoint().host(),
+                    servantAdapterConfig.getEndpoint().port(),
+                    effectiveResolver);
+        } catch (IOException e) {
+            NettyTransportSupport.shutdownGracefully(bossGroup);
+            NettyTransportSupport.shutdownGracefully(workerGroup);
+            throw new IllegalStateException("Failed to resolve bind address for " + servantAdapterConfig.getEndpoint(), e);
+        }
+
         ChannelFuture channelFuture = bootstrap.bind(serverInetSocketAddress);
         channelFuture.syncUninterruptibly();
         serverChannel = channelFuture.channel();
-
     }
 
     protected void shutdown() {
@@ -135,7 +146,7 @@ public class NettyTransporterServer implements TransporterServer {
         }
         try {
             Collection<NettyServerChannel> channels = getChannels();
-            if (channels != null && channels.size() > 0) {
+            if (channels != null && !channels.isEmpty()) {
                 for (NettyServerChannel channel : channels) {
                     try {
                         channel.getChannel().close();
@@ -149,8 +160,8 @@ public class NettyTransporterServer implements TransporterServer {
         }
         try {
             if (bootstrap != null) {
-                bossGroup.shutdownGracefully().syncUninterruptibly();
-                workerGroup.shutdownGracefully().syncUninterruptibly();
+                NettyTransportSupport.shutdownGracefully(bossGroup);
+                NettyTransportSupport.shutdownGracefully(workerGroup);
             }
         } catch (Throwable e) {
             logger.log(Level.WARNING, e.getMessage(), e);
@@ -163,23 +174,33 @@ public class NettyTransporterServer implements TransporterServer {
     }
 
     public Collection<NettyServerChannel> getChannels() {
+        if (this.remoteChannels == null) {
+            return Collections.emptySet();
+        }
         final Collection<NettyServerChannel> chs = new HashSet<>();
-        for (NettyServerChannel channel : this.remoteChannels.values()) {
+        for (Map.Entry<String, NettyServerChannel> entry : this.remoteChannels.entrySet()) {
+            NettyServerChannel channel = entry.getValue();
             if (channel.getChannel().isActive()) {
                 chs.add(channel);
             } else {
-                remoteChannels.remove(channel.getChannel().remoteAddress().toString());
+                remoteChannels.remove(entry.getKey(), channel);
             }
         }
         return chs;
     }
 
     public NettyServerChannel getChannel(InetSocketAddress remoteAddress) {
-        return remoteChannels.get(CommonUtils.getIPAndPort(remoteAddress));
+        return remoteChannels != null ? remoteChannels.get(CommonUtils.getIPAndPort(remoteAddress)) : null;
+    }
+
+    public InetSocketAddress getLocalAddress() {
+        if (serverChannel != null && serverChannel.localAddress() instanceof InetSocketAddress) {
+            return (InetSocketAddress) serverChannel.localAddress();
+        }
+        return serverInetSocketAddress;
     }
 
     public boolean canHandleIdle() {
         return true;
     }
-
 }

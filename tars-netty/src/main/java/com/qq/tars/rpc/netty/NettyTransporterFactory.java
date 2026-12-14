@@ -3,15 +3,12 @@ package com.qq.tars.rpc.netty;
 import com.qq.tars.client.ServantProxyConfig;
 import com.qq.tars.client.rpc.*;
 import com.qq.tars.common.util.VirtualThreadSupport;
+import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.common.Url;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.server.config.ServantAdapterConfig;
 import com.qq.tars.server.core.Processor;
-import com.qq.tars.support.log.LoggerFactory;
 import io.netty.channel.Channel;
-
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * The netty implementation of TransporterFactory.
@@ -30,7 +27,7 @@ public class NettyTransporterFactory implements TransporterFactory {
      */
     @Override
     public RPCClient connect(Url url, ServantProxyConfig servantProxyConfig) {
-        return connect(url, servantProxyConfig, new InnerDefaultClientHandler());
+        return connect(url, servantProxyConfig, InnerDefaultClientHandler.INSTANCE);
     }
 
     /**
@@ -59,8 +56,8 @@ public class NettyTransporterFactory implements TransporterFactory {
         return new NettyTransporterServer(servantAdapterConfig, new InnerDefaultServerHandler(processor));
     }
 
-    private static class InnerDefaultClientHandler implements ChannelHandler {
-        private static final Logger logger = LoggerFactory.getClientLogger();
+    static final class InnerDefaultClientHandler implements ChannelHandler {
+        static final InnerDefaultClientHandler INSTANCE = new InnerDefaultClientHandler();
 
         @Override
         public void connected(Channel channel) {
@@ -79,11 +76,7 @@ public class NettyTransporterFactory implements TransporterFactory {
 
         @Override
         public void received(Channel channel, Object message) {
-            TarsServantResponse response = (TarsServantResponse) message;
-            if (logger.isLoggable(Level.FINE)) {
-                logger.log(Level.FINE, "[tars]netty receive message id is {0}", response.getRequestId());
-            }
-            TicketFeature.getFeature(response.getRequestId()).complete(response);
+            // TicketFeature removal and completion are already handled directly by NettyClientHandler.channelRead.
         }
 
         @Override
@@ -97,7 +90,7 @@ public class NettyTransporterFactory implements TransporterFactory {
         }
     }
 
-    private static class InnerDefaultServerHandler implements ChannelHandler {
+    static final class InnerDefaultServerHandler implements ChannelHandler {
 
         public final Processor processor;
 
@@ -122,15 +115,24 @@ public class NettyTransporterFactory implements TransporterFactory {
 
         @Override
         public void received(Channel channel, Object message) {
-            Runnable processTask = () -> {
-                Response response = processor.process((Request) message, channel);
-                if (!response.isAsyncMode() && channel.isWritable()) {
-                    channel.writeAndFlush(response);
+            if (!VirtualThreadSupport.isServerVirtualThreadEnabled()) {
+                processAndWrite(channel, (Request) message);
+                return;
+            }
+            Runnable processTask = () -> processAndWrite(channel, (Request) message);
+            if (!VirtualThreadSupport.executeServerTask(processTask)) {
+                processAndWrite(channel, (Request) message);
+            }
+        }
+
+        private void processAndWrite(Channel channel, Request request) {
+            Response response = processor.process(request, channel);
+            if (response != null && !response.isAsyncMode() && channel.isWritable()) {
+                if (response instanceof TarsServantResponse
+                        && ((TarsServantResponse) response).getPacketType() == TarsHelper.ONEWAY) {
+                    return;
                 }
-            };
-            boolean executedByVirtualThread = VirtualThreadSupport.executeServerTask(processTask);
-            if (!executedByVirtualThread) {
-                processTask.run();
+                channel.writeAndFlush(response, channel.voidPromise());
             }
         }
 

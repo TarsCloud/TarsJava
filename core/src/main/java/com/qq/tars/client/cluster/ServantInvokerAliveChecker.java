@@ -28,10 +28,10 @@ public class ServantInvokerAliveChecker {
     public static ServantInvokerAliveStat get(Url url) {
         String identity = url.toIdentityString();
         ServantInvokerAliveStat stat = cache.get(identity);
-        if (stat == null) {
-            cache.putIfAbsent(identity, new ServantInvokerAliveStat(identity));
+        if (stat != null) {
+            return stat;
         }
-        return cache.get(identity);
+        return cache.computeIfAbsent(identity, ServantInvokerAliveStat::new);
     }
 
     public static boolean isAlive(Url url, ServantProxyConfig config, int ret) {

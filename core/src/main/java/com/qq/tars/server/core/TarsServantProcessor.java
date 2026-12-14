@@ -41,46 +41,60 @@ import com.qq.tars.server.config.ServerConfig;
 import com.qq.tars.support.om.OmServiceMngr;
 import com.qq.tars.support.stat.InvokeStatHelper;
 import io.netty.channel.Channel;
+import io.netty.util.Attribute;
+import io.netty.util.AttributeKey;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Random;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class TarsServantProcessor implements Processor {
     private static final Logger logger = Logger.getLogger(TarsServantProcessor.class.getName());
 
     private static final String FLOW_SEP_FLAG = "|";
-    private static final Random rand = new Random(System.currentTimeMillis());
     private static final Logger flowLogger = Logger.getLogger("tarsserver");
+    private static final ConcurrentHashMap<String, Charset> CHARSET_CACHE = new ConcurrentHashMap<>(4);
+    private static final AttributeKey<String> REMOTE_ADDR_ATTR = AttributeKey.valueOf(TarsServantProcessor.class, "REMOTE_ADDR");
+    private static final AttributeKey<String> REMOTE_HOST_ATTR = AttributeKey.valueOf(TarsServantProcessor.class, "REMOTE_HOST");
 
     public static void printServiceFlowLog(Logger logger, TarsServantRequest request, int status, long cost,
                                            String remark) {
         if (status == TarsHelper.SERVERSUCCESS && !isFlowLogEnable()) return;
+        if (!logger.isLoggable(Level.INFO)) return;
+        printServiceFlowLogDirect(logger, request, status, cost, remark);
+    }
 
-        StringBuilder sb = new StringBuilder();
-        Object args[] = request.getMethodParameters();
+    private static void printServiceFlowLogDirect(Logger logger, TarsServantRequest request, int status, long cost,
+                                                  String remark) {
+        StringBuilder sb = new StringBuilder(128);
+        Object[] args = request.getMethodParameters();
         int len = 25;
 
         sb.append(FLOW_SEP_FLAG);
         sb.append(request.getFunctionName()).append(FLOW_SEP_FLAG);
 
         if (null != args) {
-            StringBuilder sbArgs = new StringBuilder();
             for (int i = 0; i < args.length; i++) {
-                if (args[i] == null) {
-                    sbArgs.append("NULL").append(",");
-                } else if (args[i] instanceof Number || args[i] instanceof Boolean) {
-                    sbArgs.append(args[i]).append(",");
+                if (i > 0) {
+                    sb.append(',');
+                }
+                Object arg = args[i];
+                if (arg == null) {
+                    sb.append("NULL");
+                } else if (arg instanceof Number || arg instanceof Boolean) {
+                    sb.append(arg);
                 } else {
-                    sbArgs.append(encodeStringParam(args[i].toString(), len)).append(",");
+                    appendEncodedStringParam(sb, arg.toString(), len);
                 }
             }
-            sbArgs = sbArgs.length() >= 1 ? sbArgs.deleteCharAt(sbArgs.length() - 1) : sbArgs;
-            sb.append(sbArgs);
         }
 
         sb.append(FLOW_SEP_FLAG);
@@ -91,88 +105,192 @@ public class TarsServantProcessor implements Processor {
     }
 
     public static boolean isFlowLogEnable() {
-        return ConfigurationManager.getInstance().getServerConfig().getLogRate() - rand.nextInt(100) > 0;
+        ServerConfig serverConfig = ConfigurationManager.getInstance().getServerConfig();
+        if (serverConfig == null) {
+            return false;
+        }
+        int logRate = serverConfig.getLogRate();
+        if (logRate <= 0) {
+            return false;
+        }
+        if (logRate >= 100) {
+            return true;
+        }
+        return ThreadLocalRandom.current().nextInt(100) < logRate;
     }
 
-    private static String encodeStringParam(String longParam, int len) {
-        if (longParam == null || longParam.length() == 0) return "";
-        String shortParam = longParam;
-
-        if (len > 0) {
-            shortParam = longParam.length() > len ? longParam.substring(0, len) + "..(" + longParam.length() + ")" : longParam;
+    private static void appendEncodedStringParam(StringBuilder sb, String longParam, int len) {
+        if (longParam == null || longParam.isEmpty()) {
+            return;
         }
+        int srcLen = longParam.length();
+        boolean truncated = len > 0 && srcLen > len;
+        int limit = truncated ? len : srcLen;
+        for (int i = 0; i < limit; i++) {
+            char c = longParam.charAt(i);
+            switch (c) {
+                case ' ':
+                    sb.append('_');
+                    break;
+                case '\n':
+                    sb.append('+');
+                    break;
+                case ',':
+                    sb.append('，');
+                    break;
+                case '(':
+                    sb.append('（');
+                    break;
+                case ')':
+                    sb.append('）');
+                    break;
+                default:
+                    sb.append(c);
+                    break;
+            }
+        }
+        if (truncated) {
+            sb.append("..（").append(srcLen).append('）');
+        }
+    }
 
-        return shortParam.replaceAll(" ", "_").replaceAll(" ", "_").replaceAll("\n", "+").replace(',', '，').replace('(', '（').replace(')', '）');
+    private static Charset resolveCharset(String charsetName) {
+        if (charsetName == null || "UTF-8".equals(charsetName) || "utf-8".equals(charsetName)) {
+            return StandardCharsets.UTF_8;
+        }
+        Charset cached = CHARSET_CACHE.get(charsetName);
+        if (cached != null) {
+            return cached;
+        }
+        Charset cs = Charset.forName(charsetName);
+        CHARSET_CACHE.putIfAbsent(charsetName, cs);
+        return cs;
+    }
+
+    private static String getRemoteAddressString(Channel clientChannel) {
+        if (clientChannel == null) {
+            return null;
+        }
+        Attribute<String> attr = clientChannel.attr(REMOTE_ADDR_ATTR);
+        String addr = attr.get();
+        if (addr == null) {
+            SocketAddress remoteAddress = clientChannel.remoteAddress();
+            if (remoteAddress != null) {
+                addr = remoteAddress.toString();
+                attr.set(addr);
+            }
+        }
+        return addr;
+    }
+
+    private static String getRemoteHostString(Channel clientChannel) {
+        if (clientChannel == null) {
+            return "0.0.0.0";
+        }
+        Attribute<String> attr = clientChannel.attr(REMOTE_HOST_ATTR);
+        String host = attr.get();
+        if (host == null) {
+            SocketAddress remoteAddress = clientChannel.remoteAddress();
+            if (remoteAddress instanceof InetSocketAddress) {
+                host = ((InetSocketAddress) remoteAddress).getHostString();
+            }
+            if (host == null) {
+                host = "0.0.0.0";
+            }
+            attr.set(host);
+        }
+        return host;
     }
 
     @Override
     public Response process(Request req, Channel clientChannel) {
-        TarsServantRequest request = null;
-        TarsServantResponse response = null;
-        ServantHomeSkeleton skeleton = null;
-        AppContext appContext = null;
-        ClassLoader oldClassLoader = null;
-        int waitingTime = -1;
-        long startTime = req.getBornTime();
-        String remark = "";
-        try {
-            oldClassLoader = Thread.currentThread().getContextClassLoader();
-            request = (TarsServantRequest) req;
-            response = (TarsServantResponse) createResponse(request, clientChannel);
-            response.setRequestId(request.getRequestId());
-            if (TarsHelper.isPing(request.getFunctionName())) {
-                return response;
+        TarsServantRequest request = (TarsServantRequest) req;
+        TarsServantResponse response = createResponse(request, clientChannel);
+        if (TarsHelper.isPing(request.getFunctionName())) {
+            if (flowLogger.isLoggable(Level.INFO)) {
+                int ret = response.getRet();
+                if (ret != TarsHelper.SERVERSUCCESS || isFlowLogEnable()) {
+                    printServiceFlowLogDirect(flowLogger, request, ret,
+                            System.currentTimeMillis() - req.getBornTime(), "");
+                }
             }
+            reportServerStat(clientChannel, request, response, req.getBornTime());
+            return response;
+        }
 
+        long startTime = req.getBornTime();
+        int waitingTime = -1;
+        String remark = "";
+        Thread currentThread = null;
+        ClassLoader oldClassLoader = null;
+        boolean contextRegistered = false;
+        try {
             if (response.getRet() != TarsHelper.SERVERSUCCESS) {
                 throw new ServerDecodeException(response.getRet(), "decode error.");
             }
 
-            int maxWaitingTimeInQueue = ConfigurationManager.getInstance().getServerConfig().getServantAdapterConfMap().get(request.getServantName()).getQueueTimeout();
-
             waitingTime = (int) (startTime - req.getBornTime());
-
-            logger.log(Level.FINE, "waittime:queu_time{0},{1},{2},{3}", new Object[]{waitingTime, maxWaitingTimeInQueue, startTime, req.getBornTime()});
-
-            if (waitingTime > maxWaitingTimeInQueue) {
-                throw new ServerQueueTimeoutException(TarsHelper.SERVERQUEUETIMEOUT, "queue timeout.");
+            if (waitingTime > 0 || logger.isLoggable(Level.FINE)) {
+                ServantAdapterConfig adapterConf = ConfigurationManager.getInstance().getServerConfig()
+                        .getServantAdapterConfMap().get(request.getServantName());
+                int maxWaitingTimeInQueue = adapterConf != null ? adapterConf.getQueueTimeout() : 60000;
+                if (logger.isLoggable(Level.FINE)) {
+                    logger.log(Level.FINE, "waittime:queu_time{0},{1},{2},{3}",
+                            new Object[]{waitingTime, maxWaitingTimeInQueue, startTime, req.getBornTime()});
+                }
+                if (waitingTime > maxWaitingTimeInQueue) {
+                    throw new ServerQueueTimeoutException(TarsHelper.SERVERQUEUETIMEOUT, "queue timeout.");
+                }
             }
 
+            String servantName = request.getServantName();
+            String functionName = request.getFunctionName();
+
             Context<?, ?> context = ContextManager.registerContext(request, response);
-            context.setAttribute(Context.INTERNAL_START_TIME, startTime);
-            context.setAttribute(Context.INTERNAL_CLIENT_IP, clientChannel.remoteAddress().toString());
-            context.setAttribute(Context.INTERNAL_SERVICE_NAME, request.getServantName());
-            context.setAttribute(Context.INTERNAL_METHOD_NAME, request.getFunctionName());
-            context.setAttribute(Context.INTERNAL_SESSION_DATA, clientChannel);
+            context.initInternal(startTime, getRemoteAddressString(clientChannel), servantName, functionName, clientChannel);
             TarsContext tarsContext = TarsContext.current();
             tarsContext.set(TarsContext.REQUEST, request);
             tarsContext.set(TarsContext.RESPONSE, response);
-            tarsContext.set(TarsContext.SERVANT_NAME, request.getServantName());
+            tarsContext.set(TarsContext.SERVANT_NAME, servantName);
+            tarsContext.set(TarsContext.CHANNEL, clientChannel);
+            contextRegistered = true;
 
-            appContext = AppContextManager.getInstance().getAppContext();
+            AppContext appContext = AppContextManager.getInstance().getAppContext();
             if (appContext == null) {
                 throw new ServerNoServantException(TarsHelper.SERVERNOSERVANTERR, "empty appContext.");
             }
 
+            currentThread = Thread.currentThread();
+            oldClassLoader = currentThread.getContextClassLoader();
+
             preInvokeSkeleton();
-            skeleton = appContext.getCapHomeSkeleton(request.getServantName());
+            ServantHomeSkeleton skeleton = appContext.getCapHomeSkeleton(servantName);
             if (skeleton == null) {
                 throw new ServerNoServantException(TarsHelper.SERVERNOSERVANTERR, "empty servantImp.");
             }
-            List<Filter> filters = AppContextManager.getInstance().getAppContext().getFilters(FilterKind.SERVER);
-            FilterChain filterChain = new TarsServerFilterChain(filters, request.getServantName(), FilterKind.SERVER, skeleton);
-            filterChain.doFilter(request, response);
+            List<Filter> filters = appContext.getFilters(FilterKind.SERVER);
+            if (filters == null || filters.isEmpty()) {
+                Object value = skeleton.invoke(request.getMethodInfo().getMethod(), request.getMethodParameters());
+                response.setResult(value);
+            } else {
+                FilterChain filterChain = new TarsServerFilterChain(filters, servantName, FilterKind.SERVER, skeleton);
+                filterChain.doFilter(request, response);
+            }
         } catch (Throwable cause) {
             cause.printStackTrace();
             System.err.println("ERROR: " + cause.getMessage());
 
             // 错误码
             int errCode = TarsHelper.SERVERUNKNOWNERR;
-            if (cause instanceof ServerException) {
-                errCode = ((ServerException) cause).getRet();
+            Throwable actualCause = cause;
+            if (cause instanceof InvocationTargetException && cause.getCause() != null) {
+                actualCause = cause.getCause();
+            }
+            if (actualCause instanceof ServerException) {
+                errCode = ((ServerException) actualCause).getRet();
             } else if (cause instanceof InvocationTargetException) {
                 errCode = TarsHelper.SERVERUNCATCHEDERR;
-            } else if (cause instanceof IllegalArgumentException) {
+            } else if (actualCause instanceof IllegalArgumentException) {
                 errCode = TarsHelper.SERVERDECODEERR;
             }
 
@@ -180,26 +298,36 @@ public class TarsServantProcessor implements Processor {
                 try {
                     Context<TarsServantRequest, TarsServantResponse> context = ContextManager.getContext();
                     AsyncContext aContext = context.getAttribute(AsyncContext.PORTAL_CAP_ASYNC_CONTEXT_ATTRIBUTE);
-                    if (aContext != null) aContext.writeException(cause);
+                    if (aContext != null) aContext.writeException(actualCause);
                 } catch (Exception ex) {
                     System.out.println("ERROR: " + ex.getMessage());
                 }
             } else {
                 response.setResult(null);
-                response.setCause(cause);
+                response.setCause(actualCause);
                 response.setRet(errCode);
-                remark = cause.toString();
+                remark = actualCause.getMessage() != null ? actualCause.getMessage() : actualCause.toString();
+                response.setRemark(remark);
             }
         } finally {
-            if (oldClassLoader != null) {
-                Thread.currentThread().setContextClassLoader(oldClassLoader);
+            if (oldClassLoader != null && currentThread.getContextClassLoader() != oldClassLoader) {
+                currentThread.setContextClassLoader(oldClassLoader);
             }
-            ContextManager.releaseContext();
-            if (!response.isAsyncMode()) {
-                printServiceFlowLog(flowLogger, request, response.getRet(), (System.currentTimeMillis() - startTime), remark);
+            if (contextRegistered) {
+                ContextManager.releaseContext();
             }
-            postInvokeSkeleton();
-            OmServiceMngr.getInstance().reportWaitingTimeProperty(waitingTime);
+            if (!response.isAsyncMode() && flowLogger.isLoggable(Level.INFO)) {
+                int ret = response.getRet();
+                if (ret != TarsHelper.SERVERSUCCESS || isFlowLogEnable()) {
+                    printServiceFlowLogDirect(flowLogger, request, ret, System.currentTimeMillis() - startTime, remark);
+                }
+            }
+            if (contextRegistered) {
+                postInvokeSkeleton();
+            }
+            if (waitingTime > 0) {
+                OmServiceMngr.getInstance().reportWaitingTimeProperty(waitingTime);
+            }
             reportServerStat(clientChannel, request, response, startTime);
         }
         return response;
@@ -208,7 +336,7 @@ public class TarsServantProcessor implements Processor {
     @Override
     public void overload(Request req, Channel session) {
         TarsServantRequest request = (TarsServantRequest) req;
-        TarsServantResponse response = (TarsServantResponse) createResponse(request, session);
+        TarsServantResponse response = createResponse(request, session);
         if (!TarsHelper.isPing(request.getFunctionName())) {
             if (response.getRet() == TarsHelper.SERVERSUCCESS) {
                 response.setRet(TarsHelper.SERVEROVERLOAD);
@@ -232,18 +360,28 @@ public class TarsServantProcessor implements Processor {
     private void reportServerStat(Channel channel, String moduleName, TarsServantRequest request, TarsServantResponse response,
                                   long startTime) {
         ServerConfig serverConfig = ConfigurationManager.getInstance().getServerConfig();
+        if (serverConfig == null) {
+            return;
+        }
         ServantAdapterConfig servantAdapterConfig = serverConfig.getServantAdapterConfMap().get(request.getServantName());
         if (servantAdapterConfig == null) {
             return;
         }
         CommunicatorConfig communicatorConfig = serverConfig.getCommunicatorConfig();
+        if (communicatorConfig == null) {
+            return;
+        }
         Endpoint serverEndpoint = servantAdapterConfig.getEndpoint();
-        String masterIp = ((InetSocketAddress) channel.remoteAddress()).getHostString();
+        String masterIp = getRemoteHostString(channel);
         int result = response.getRet() == TarsHelper.SERVERSUCCESS ? Constants.INVOKE_STATUS_SUCC : Constants.INVOKE_STATUS_EXEC;
-        InvokeStatHelper.getInstance().addProxyStat(request.getServantName()).addInvokeTimeByServer(moduleName, serverConfig.getApplication(), serverConfig.getServerName(), communicatorConfig.getSetName(), communicatorConfig.getSetArea(), communicatorConfig.getSetID(), request.getFunctionName(), (masterIp == null ? "0.0.0.0" : masterIp), serverEndpoint.host(), serverEndpoint.port(), result, (System.currentTimeMillis() - startTime));
+        InvokeStatHelper.getInstance().addProxyStat(request.getServantName()).addInvokeTimeByServer(
+                moduleName, serverConfig.getApplication(), serverConfig.getServerName(),
+                communicatorConfig.getSetName(), communicatorConfig.getSetArea(), communicatorConfig.getSetID(),
+                request.getFunctionName(), masterIp, serverEndpoint.host(), serverEndpoint.port(),
+                result, (System.currentTimeMillis() - startTime));
     }
 
-    private Response createResponse(TarsServantRequest request, Channel channel) {
+    private TarsServantResponse createResponse(TarsServantRequest request, Channel channel) {
         TarsServantResponse response = new TarsServantResponse(request.getRequestId());
         response.setRet(request.getRet());
         response.setVersion(request.getVersion());
@@ -251,7 +389,7 @@ public class TarsServantProcessor implements Processor {
         response.setMessageType(request.getMessageType());
         response.setStatus(request.getStatus());
         response.setRequest(request);
-        response.setCharsetName(Charset.forName(request.getCharsetName()));
+        response.setCharsetName(resolveCharset(request.getCharsetName()));
         response.setTimeout(request.getTimeout());
         response.setContext(request.getContext());
         return response;
@@ -270,29 +408,34 @@ public class TarsServantProcessor implements Processor {
     }
 
     private void initDyeing(TarsServantRequest request) {
-        String routeKey;
-        String fileName;
         if ((request.getMessageType() & TarsHelper.MESSAGETYPEDYED) == TarsHelper.MESSAGETYPEDYED) {
-            routeKey = request.getStatus().get(DyeingSwitch.STATUS_DYED_KEY);
-            fileName = request.getStatus().get(DyeingSwitch.STATUS_DYED_FILENAME);
+            Map<String, String> status = request.getStatus();
+            String routeKey = status != null ? status.get(DyeingSwitch.STATUS_DYED_KEY) : null;
+            String fileName = status != null ? status.get(DyeingSwitch.STATUS_DYED_FILENAME) : null;
             DyeingSwitch.enableUnactiveDyeing(routeKey, fileName);
             return;
         }
-        String cache_routeKey = DyeingKeyCache.getInstance().get(request.getServantName(), request.getFunctionName());
+        DyeingKeyCache dyeingKeyCache = DyeingKeyCache.getInstance();
+        if (dyeingKeyCache.isEmpty()) {
+            return;
+        }
+        String servantName = request.getServantName();
+        String cache_routeKey = dyeingKeyCache.get(servantName, request.getFunctionName());
         if (cache_routeKey == null) {
-            cache_routeKey = DyeingKeyCache.getInstance().get(request.getServantName(), "DyeingAllFunctionsFromInterface");
+            cache_routeKey = dyeingKeyCache.get(servantName, "DyeingAllFunctionsFromInterface");
         }
         if (cache_routeKey == null) {
             return;
         }
         TarsMethodInfo methodInfo = request.getMethodInfo();
-        if (methodInfo.getRouteKeyIndex() != -1) {
+        if (methodInfo != null && methodInfo.getRouteKeyIndex() != -1) {
             Object[] parameters = request.getMethodParameters();
-            Object value = parameters[methodInfo.getRouteKeyIndex()];
-            if (cache_routeKey.equals(value.toString())) {
-                routeKey = cache_routeKey;
-                fileName = ConfigurationManager.getInstance().getServerConfig().getServerName();
-                DyeingSwitch.enableUnactiveDyeing(routeKey, fileName);
+            if (parameters != null && methodInfo.getRouteKeyIndex() < parameters.length) {
+                Object value = parameters[methodInfo.getRouteKeyIndex()];
+                if (value != null && cache_routeKey.equals(value.toString())) {
+                    String fileName = ConfigurationManager.getInstance().getServerConfig().getServerName();
+                    DyeingSwitch.enableUnactiveDyeing(cache_routeKey, fileName);
+                }
             }
         }
     }

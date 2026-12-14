@@ -109,8 +109,8 @@ subprojects {
     }
 }
 
-// Skip publishing for parent/aggregation modules
-listOf("tars-parent", "tars-spring-parent", "tars-tools", "tars-examples").forEach { moduleName ->
+// Skip publishing for parent/aggregation/interop modules
+listOf("tars-parent", "tars-spring-parent", "tars-tools", "tars-examples", "interop").forEach { moduleName ->
     project.subprojects.find { it.name == moduleName }?.afterEvaluate {
         tasks.withType<PublishToMavenRepository> {
             enabled = false

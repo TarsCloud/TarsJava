@@ -58,11 +58,34 @@ public class ParseTools {
         int point = serverNode.indexOf(Constants.TARS_AT);
         String services = serverNode.substring(point + 1);
         List<Url> list = new ArrayList<Url>();
-        String[] items = services.split(":");
+        List<String> items = splitEndpoints(services);
         for (String item : items) {
             list.add(parse(name, item, conf));
         }
         return list;
+    }
+
+    /**
+     * Split colon-delimited Tars endpoint lists without breaking IPv6 addresses such as {@code ::1}.
+     */
+    public static List<String> splitEndpoints(String services) {
+        List<String> result = new ArrayList<String>();
+        if (services == null || services.trim().isEmpty()) {
+            return result;
+        }
+        String trimmed = services.trim();
+        // Split only on ':' that separates endpoint entries (followed by optional whitespace + tcp/udp/ssl or end of string)
+        String[] parts = trimmed.split("\\s*:\\s*(?=(?i:tcp|udp|ssl)\\s+|$)");
+        for (String part : parts) {
+            String p = part.trim();
+            while (p.endsWith(":")) {
+                p = p.substring(0, p.length() - 1).trim();
+            }
+            if (!p.isEmpty()) {
+                result.add(p);
+            }
+        }
+        return result;
     }
 
     public static String parse(List<EndpointF> list, String objName) {

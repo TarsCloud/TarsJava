@@ -80,7 +80,7 @@ public final class Endpoint {
         if (getClass() != obj.getClass()) return false;
         Endpoint other = (Endpoint) obj;
         if (port != other.port) return false;
-        if (type != other.type) return false;
+        if (!Objects.equals(type, other.type)) return false;
         return Objects.equals(this.host, other.host);
     }
 
@@ -114,11 +114,16 @@ public final class Endpoint {
         int qos = 0;
         String setDivision = null;
 
-        String[] fields = node.split("\\s+");
+        if (node == null || node.trim().isEmpty()) {
+            return null;
+        }
+        String[] fields = node.trim().split("\\s+");
         if ("tcp".equalsIgnoreCase(fields[0])) {
             type = "tcp";
         } else if ("udp".equalsIgnoreCase(fields[0])) {
             type = "udp";
+        } else if ("ssl".equalsIgnoreCase(fields[0])) {
+            type = "ssl";
         } else {
             return null;
         }

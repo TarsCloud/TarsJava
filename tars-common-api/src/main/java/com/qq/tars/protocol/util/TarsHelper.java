@@ -22,6 +22,7 @@ import com.qq.tars.common.util.BeanAccessor;
 import com.qq.tars.common.util.CommonUtils;
 import com.qq.tars.common.util.Constants;
 import com.qq.tars.protocol.annotation.Servant;
+import com.qq.tars.protocol.tars.TarsStructBase;
 import com.qq.tars.protocol.tars.annotation.TarsCallback;
 import com.qq.tars.protocol.tars.annotation.TarsContext;
 import com.qq.tars.protocol.tars.annotation.TarsHolder;
@@ -34,17 +35,24 @@ import com.qq.tars.protocol.tars.support.TarsMethodInfo;
 import com.qq.tars.protocol.tars.support.TarsMethodParameterInfo;
 import com.qq.tars.protocol.tars.support.TarsStructInfo;
 import com.qq.tars.protocol.tars.support.TarsStrutPropertyInfo;
+import sun.misc.Unsafe;
 
 import java.lang.annotation.Annotation;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -118,7 +126,12 @@ public class TarsHelper {
     public static final double[] STAMP_DOUBLE_ARRAY = new double[] { 0 };
     public static final Map<String, String> STAMP_MAP = ImmutableMap.of("", "");
 
-    private static Map<Class<?>, TarsStructInfo> tarsStructCache = new HashMap<Class<?>, TarsStructInfo>();
+    private static final ClassValue<TarsStructInfo> tarsStructCache = new ClassValue<TarsStructInfo>() {
+        @Override
+        protected TarsStructInfo computeValue(Class<?> clazz) {
+            return buildStructInfo(clazz);
+        }
+    };
 
     private static Comparator<Field> tarsStructFieldsListComparator = (one, other) -> {
         TarsStructProperty oneProperty = one.getAnnotation(TarsStructProperty.class);
@@ -130,7 +143,7 @@ public class TarsHelper {
         return oneProperty.order() - otherProperty.order();
     };
 
-    private static Map<Class<?>, Object> stampCache = new HashMap<Class<?>, Object>();
+    private static Map<Class<?>, Object> stampCache = new ConcurrentHashMap<Class<?>, Object>();
 
     public static Object getJavaBaseOrArrayOrJavaBeanStamp(Class<?> clazz) {
         if (clazz == boolean.class || clazz == Boolean.class) {
@@ -356,72 +369,129 @@ public class TarsHelper {
     }
 
     public static TarsStructInfo getStructInfo(Class<?> clazz) {
-        TarsStructInfo tarsStructInfo = tarsStructCache.get(clazz);
-        if (tarsStructInfo == null) {
-            synchronized (TarsHelper.class) {
-                tarsStructInfo = tarsStructCache.get(clazz);
-                if (tarsStructInfo == null) {
-                    tarsStructInfo = new TarsStructInfo();
-                    Field[] fields = clazz.getDeclaredFields();
-                    if (!CommonUtils.isEmptyArray(fields)) {
-                        List<Field> fieldList = new ArrayList<Field>(fields.length);
+        return tarsStructCache.get(clazz);
+    }
 
-                        for (Field field : fields) {
-                            if (field.isAnnotationPresent(TarsStructProperty.class))
-                                fieldList.add(field);
-                        }
+    private static TarsStructInfo buildStructInfo(Class<?> clazz) {
+        TarsStructInfo tarsStructInfo = new TarsStructInfo();
+        MethodHandle ctorHandle = resolveNoArgConstructor(clazz);
+        tarsStructInfo.setConstructor(clazz, ctorHandle);
 
-                        try {
-                            fieldList.sort(tarsStructFieldsListComparator);
-                        } catch (Exception e) {
-                            throw new RuntimeException(
-                                    "class[" + clazz + "] , Annotation StructProperty order error: " + e.getMessage(),
-                                    e);
-                        }
+        Field[] fields = clazz.getDeclaredFields();
+        if (!CommonUtils.isEmptyArray(fields)) {
+            List<Field> fieldList = new ArrayList<Field>(fields.length);
 
-                        List<TarsStrutPropertyInfo> propertyList = new ArrayList<TarsStrutPropertyInfo>(
-                                fieldList.size());
-                        int order = 0;
-                        Object bean = CommonUtils.newInstance(clazz);
-                        for (Field field : fieldList) {
-                            TarsStrutPropertyInfo propertyInfo = new TarsStrutPropertyInfo();
-                            Type type = field.getGenericType();
-                            Object stamp = null;
-                            try {
-                                stamp = getParameterStamp(type);
-                            } catch (Exception e) {
-                                throw new RuntimeException("class[" + clazz + "] , Field[" + field.getName()
-                                        + "] create stamp failed:" + e.getMessage(), e);
-                            }
-                            propertyInfo.setStamp(stamp);
-                            propertyInfo.setName(field.getName());
+            for (Field field : fields) {
+                if (field.isAnnotationPresent(TarsStructProperty.class))
+                    fieldList.add(field);
+            }
 
-                            TarsStructProperty propertyAnnotation = field.getAnnotation(TarsStructProperty.class);
-                            order = propertyAnnotation.order();
-                            propertyInfo.setOrder(order);
-                            propertyInfo.setRequire(propertyAnnotation.isRequire());
-                            propertyInfo.setComment(propertyAnnotation.comment());
+            try {
+                fieldList.sort(tarsStructFieldsListComparator);
+            } catch (Exception e) {
+                throw new RuntimeException(
+                        "class[" + clazz + "] , Annotation StructProperty order error: " + e.getMessage(),
+                        e);
+            }
 
-                            propertyInfo.setDefaultValue(
-                                    getPropertyDefaultValue(BeanAccessor.getBeanValue(bean, field.getName())));
+            List<TarsStrutPropertyInfo> propertyList = new ArrayList<TarsStrutPropertyInfo>(
+                    fieldList.size());
+            Object bean = fieldList.isEmpty() ? null : tarsStructInfo.newInstance();
+            Unsafe unsafe = BeanAccessor.getUnsafeInstance();
+            for (Field field : fieldList) {
+                TarsStrutPropertyInfo propertyInfo = new TarsStrutPropertyInfo();
+                Type type = field.getGenericType();
+                Object stamp = null;
+                try {
+                    stamp = getParameterStamp(type);
+                } catch (Exception e) {
+                    throw new RuntimeException("class[" + clazz + "] , Field[" + field.getName()
+                            + "] create stamp failed:" + e.getMessage(), e);
+                }
+                propertyInfo.setStamp(stamp);
+                propertyInfo.setName(field.getName());
 
-                            propertyList.add(propertyInfo);
-                        }
-                        tarsStructInfo.setPropertyList(propertyList);
-                        TarsStruct struct = clazz.getAnnotation(TarsStruct.class);
-                        if (struct != null) {
-                            String comment = struct.comment();
-                            if (!CommonUtils.isEmpty(comment)) {
-                                tarsStructInfo.setComment(comment);
-                            }
-                        }
-                    }
-                    tarsStructCache.put(clazz, tarsStructInfo);
+                TarsStructProperty propertyAnnotation = field.getAnnotation(TarsStructProperty.class);
+                int order = propertyAnnotation.order();
+                propertyInfo.setOrder(order);
+                propertyInfo.setRequire(propertyAnnotation.isRequire());
+                propertyInfo.setComment(propertyAnnotation.comment());
+
+                int mods = field.getModifiers();
+                if (unsafe != null && !Modifier.isStatic(mods) && !Modifier.isFinal(mods)
+                        && !BeanAccessor.SERIAL_VERSION_UID.equals(field.getName())) {
+                    propertyInfo.setFieldOffset(unsafe.objectFieldOffset(field));
+                }
+                propertyInfo.setTypeCode(resolvePropertyTypeCode(field.getType(), stamp));
+
+                propertyInfo.setDefaultValue(
+                        getPropertyDefaultValue(BeanAccessor.getBeanValue(bean, field.getName())));
+
+                propertyList.add(propertyInfo);
+            }
+            tarsStructInfo.setPropertyList(propertyList);
+            TarsStruct struct = clazz.getAnnotation(TarsStruct.class);
+            if (struct != null) {
+                String comment = struct.comment();
+                if (!CommonUtils.isEmpty(comment)) {
+                    tarsStructInfo.setComment(comment);
                 }
             }
         }
-
         return tarsStructInfo;
+    }
+
+    private static MethodHandle resolveNoArgConstructor(Class<?> clazz) {
+        try {
+            return MethodHandles.publicLookup()
+                    .findConstructor(clazz, MethodType.methodType(void.class))
+                    .asType(MethodType.methodType(Object.class));
+        } catch (Throwable ignored) {
+        }
+        try {
+            Constructor<?> ctor = clazz.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            return MethodHandles.lookup()
+                    .unreflectConstructor(ctor)
+                    .asType(MethodType.methodType(Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static byte resolvePropertyTypeCode(Class<?> fieldType, Object stamp) {
+        if (fieldType == int.class) {
+            return TarsStrutPropertyInfo.TYPE_INT;
+        } else if (fieldType == long.class) {
+            return TarsStrutPropertyInfo.TYPE_LONG;
+        } else if (fieldType == boolean.class) {
+            return TarsStrutPropertyInfo.TYPE_BOOLEAN;
+        } else if (fieldType == byte.class) {
+            return TarsStrutPropertyInfo.TYPE_BYTE;
+        } else if (fieldType == short.class) {
+            return TarsStrutPropertyInfo.TYPE_SHORT;
+        } else if (fieldType == float.class) {
+            return TarsStrutPropertyInfo.TYPE_FLOAT;
+        } else if (fieldType == double.class) {
+            return TarsStrutPropertyInfo.TYPE_DOUBLE;
+        } else if (fieldType == char.class) {
+            return TarsStrutPropertyInfo.TYPE_CHAR;
+        } else if (fieldType == String.class) {
+            return TarsStrutPropertyInfo.TYPE_STRING;
+        } else if (fieldType == byte[].class) {
+            return TarsStrutPropertyInfo.TYPE_BYTES;
+        } else if ((fieldType == List.class || fieldType == ArrayList.class || fieldType == Collection.class)
+                && stamp instanceof List) {
+            return TarsStrutPropertyInfo.TYPE_LIST;
+        } else if ((fieldType == Map.class || fieldType == HashMap.class) && stamp instanceof Map) {
+            return TarsStrutPropertyInfo.TYPE_MAP;
+        } else if (TarsStructBase.class.isAssignableFrom(fieldType) && stamp instanceof TarsStructBase) {
+            return TarsStrutPropertyInfo.TYPE_TARS_STRUCT;
+        } else if (isStruct(fieldType) && !TarsStructBase.class.isAssignableFrom(fieldType)
+                && stamp != null && stamp.getClass() == fieldType) {
+            return TarsStrutPropertyInfo.TYPE_EXT_STRUCT;
+        }
+        return TarsStrutPropertyInfo.TYPE_OBJECT;
     }
 
     public static Map<Method, TarsMethodInfo> getMethodInfo(Class<?> api, String objectName) {
@@ -488,17 +558,15 @@ public class TarsHelper {
 
         if (returnOriginType == CompletableFuture.class) {
             ParameterizedType parameterizedType = (ParameterizedType) method.getGenericReturnType();
-            TarsMethodParameterInfo returnInfo = new TarsMethodParameterInfo();
-            returnInfo.setStamp(TarsHelper.getParameterStamp(parameterizedType.getActualTypeArguments()[0]));// CompletableFuture
-                                                                                                             // use
-                                                                                                             // gengeric
-                                                                                                             // inner
-                                                                                                             // type
-                                                                                                             // class
-            returnInfo.setName("result");
-            returnInfo.setOrder(0);
-            returnInfo.setType(returnType);
-            methodInfo.setReturnInfo(returnInfo);
+            Type actualReturnType = parameterizedType.getActualTypeArguments()[0];
+            if (actualReturnType != Void.class && actualReturnType != void.class) {
+                TarsMethodParameterInfo returnInfo = new TarsMethodParameterInfo();
+                returnInfo.setStamp(TarsHelper.getParameterStamp(actualReturnType));
+                returnInfo.setName("result");
+                returnInfo.setOrder(0);
+                returnInfo.setType(actualReturnType);
+                methodInfo.setReturnInfo(returnInfo);
+            }
         } else if (returnType != void.class) {
             TarsMethodParameterInfo returnInfo = new TarsMethodParameterInfo();
             returnInfo.setStamp(TarsHelper.getParameterStamp(returnType));
@@ -693,11 +761,19 @@ public class TarsHelper {
         return null;
     }
 
+    @SuppressWarnings("unchecked")
     public static void setHolderValue(Object holder, Object value) throws Exception {
+        if (holder instanceof Holder) {
+            ((Holder<Object>) holder).value = value;
+            return;
+        }
         BeanAccessor.setBeanValue(holder, "value", value);
     }
 
     public static Object getHolderValue(Object holder) throws Exception {
+        if (holder instanceof Holder) {
+            return ((Holder<?>) holder).value;
+        }
         return BeanAccessor.getBeanValue(holder, "value");
     }
 

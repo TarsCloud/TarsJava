@@ -26,6 +26,8 @@ import com.qq.tars.common.util.CollectionUtils;
 import com.qq.tars.common.util.Constants;
 import com.qq.tars.common.util.JsonProvider;
 import com.qq.tars.protocol.tars.TarsInputStream;
+import com.qq.tars.protocol.tars.TarsStructBase;
+import com.qq.tars.protocol.tars.exc.TarsDecodeException;
 import com.qq.tars.protocol.tars.support.TarsMethodInfo;
 import com.qq.tars.protocol.tars.support.TarsMethodParameterInfo;
 import com.qq.tars.protocol.util.TarsHelper;
@@ -37,31 +39,39 @@ import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
 import com.qq.tars.rpc.protocol.tup.UniAttribute;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
-import java.util.logging.Level;
-import java.util.logging.Logger;
-
 import java.io.IOException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public class TarsDecoder extends ByteToMessageDecoder implements Codec {
     private static final Logger logger = Logger.getLogger(TarsDecoder.class.getName());
     private boolean isServer = false;
+    private boolean rawMode = false;
+
+    public TarsDecoder(Charset charsetName, boolean isServer, boolean rawMode) {
+        this.charsetName = charsetName != null ? charsetName : Constants.DEFAULT_CHARSET;
+        this.isServer = isServer;
+        this.rawMode = rawMode;
+        setCumulator(COMPOSITE_CUMULATOR);
+    }
 
     public TarsDecoder(Charset charsetName, boolean isServer) {
-        this.charsetName = charsetName;
-        this.isServer = isServer;
+        this(charsetName, isServer, false);
     }
 
     public TarsDecoder(Charset charsetName) {
-        this.charsetName = charsetName;
-        this.isServer = false;
+        this(charsetName, false, false);
     }
 
     public Charset charsetName = Constants.DEFAULT_CHARSET;
@@ -71,81 +81,145 @@ public class TarsDecoder extends ByteToMessageDecoder implements Codec {
         do {
             int saveReaderIndex = byteBuf.readerIndex();
 
-            Object msg = null;
-            if (isServer) {
-                msg = decodeRequest(byteBuf);
-            } else {
-
-                msg = decodeResponse(byteBuf);
-            }
+            Object msg = isServer ? decodeRequest(byteBuf) : decodeResponse(byteBuf);
             if (msg == null) {
                 byteBuf.readerIndex(saveReaderIndex);
                 break;
-            } else {
-                //is it possible to go here ?
-                if (saveReaderIndex == byteBuf.readerIndex()) {
-                    throw new IOException("Decode without read data.");
-                }
-                if (msg != null) {
-                    list.add(msg);
-                }
             }
+            if (saveReaderIndex == byteBuf.readerIndex()) {
+                throw new IOException("Decode without read data.");
+            }
+            list.add(msg);
         } while (byteBuf.isReadable());
+    }
+
+    private static final byte[] EMPTY_BYTES = new byte[0];
+
+    private static byte[] copySliceToBytes(ByteBuf slice) {
+        if (slice == null || !slice.isReadable()) {
+            return EMPTY_BYTES;
+        }
+        byte[] bytes = new byte[slice.readableBytes()];
+        slice.getBytes(slice.readerIndex(), bytes);
+        return bytes;
+    }
+
+    private static Map<String, String> readOptionalStringMap(TarsInputStream is, int tag) {
+        if (!is.skipToTag(tag)) {
+            return Collections.emptyMap();
+        }
+        ByteBuf bs = is.getBs();
+        if (bs.readableBytes() < 1) {
+            throw new TarsDecodeException("buffer underflow while reading head.");
+        }
+        byte b = bs.readByte();
+        byte type = (byte) (b & 15);
+        int fieldTag = (b & 0xf0) >>> 4;
+        if (fieldTag == 15) {
+            if (bs.readableBytes() < 1) {
+                throw new TarsDecodeException("buffer underflow while reading extended tag.");
+            }
+            bs.readByte();
+        }
+        if (type != TarsStructBase.MAP) {
+            throw new TarsDecodeException("type mismatch.");
+        }
+        int size = is.read(0, 0, true);
+        if (size < 0 || size > bs.readableBytes()) {
+            throw new TarsDecodeException("size invalid: " + size);
+        }
+        if (size == 0) {
+            return Collections.emptyMap();
+        }
+        HashMap<String, String> mr = new HashMap<>((int) (size / 0.75f) + 1);
+        for (int i = 0; i < size; ++i) {
+            String k = is.readString(0, true);
+            String v = is.readString(1, true);
+            mr.put(k, v);
+        }
+        return mr;
+    }
+
+    private Charset resolveCharset(String name) {
+        if (name == null || name.isEmpty() || name.equals(this.charsetName.name())) {
+            return this.charsetName;
+        }
+        if ("UTF-8".equalsIgnoreCase(name)) {
+            return StandardCharsets.UTF_8;
+        }
+        return Charset.forName(name);
     }
 
     public Request decodeRequest(ByteBuf buffer) throws ProtocolException {
         if (buffer.readableBytes() < TarsHelper.HEAD_SIZE) {
             return null;
         }
-        int length = buffer.readInt() - TarsHelper.HEAD_SIZE;
+        int totalLength = buffer.getInt(buffer.readerIndex());
+        int length = totalLength - TarsHelper.HEAD_SIZE;
         if (length > TarsHelper.PACKAGE_MAX_LENGTH || length <= 0) {
+            buffer.skipBytes(TarsHelper.HEAD_SIZE);
             throw new ProtocolException("the length header of the package must be between 0~10M bytes. data length:" + Integer.toHexString(length));
         }
-        if (buffer.readableBytes() < length) {
+        if (buffer.readableBytes() < totalLength) {
             return null;
         }
-        TarsInputStream jis = new TarsInputStream(buffer);
-        TarsServantRequest request = new TarsServantRequest();
+        buffer.skipBytes(TarsHelper.HEAD_SIZE);
+        ByteBuf frameSlice = buffer.readSlice(length);
+        TarsInputStream jis = TarsInputStream.fromSlice(frameSlice);
+        jis.setServerEncoding(charsetName);
+        TarsServantRequest request = new TarsServantRequest(0);
         try {
-            short version = jis.read(TarsHelper.STAMP_SHORT.shortValue(), 1, true);
-            byte packetType = jis.read(TarsHelper.STAMP_BYTE.byteValue(), 2, true);
-            int messageType = jis.read(TarsHelper.STAMP_INT.intValue(), 3, true);
-            int requestId = jis.read(TarsHelper.STAMP_INT.intValue(), 4, true);
-            String servantName = jis.readString(5, true);
+            short version = jis.read((short) 0, 1, true);
+            byte packetType = jis.read((byte) 0, 2, true);
+            int messageType = jis.read(0, 3, true);
+            int requestId = jis.read(0, 4, true);
+            String servantName = jis.readString(5, false);
             String methodName = jis.readString(6, true);
-            byte[] data = jis.read(TarsHelper.STAMP_BYTE_ARRAY, 7, true);
-            int timeout = jis.read(TarsHelper.STAMP_INT.intValue(), 8, true);//超时时间
-            Map<String, String> context = (Map<String, String>) jis.read(TarsHelper.STAMP_MAP, 9, true);//Map<String, String> context
-            Map<String, String> status = (Map<String, String>) jis.read(TarsHelper.STAMP_MAP, 10, true);
+            ByteBuf bodySlice = jis.readBytesSlice(7, false);
+            int timeout = jis.read(0, 8, false);//超时时间
+            Map<String, String> context = readOptionalStringMap(jis, 9);
+            Map<String, String> status = readOptionalStringMap(jis, 10);
             request.setVersion(version);
             request.setPacketType(packetType);
             request.setMessageType(messageType);
             request.setRequestId(requestId);
-            request.setServantName(servantName);
+            request.setServantName(servantName != null ? servantName : "");
             request.setFunctionName(methodName);
-            request.setData(data);
             request.setTimeout(timeout);
             request.setContext(context);
             request.setStatus(status);
-            request.setInputStream(jis);
             request.setCharsetName(charsetName.name());
-            logger.log(Level.FINE, "[Decoder][server] decode request is {0}", request);
-            decodeRequestBody(request);
+            if (rawMode) {
+                request.setData(copySliceToBytes(bodySlice));
+            } else {
+                decodeRequestBody(request, bodySlice, frameSlice);
+            }
+            if (logger.isLoggable(Level.FINE)) {
+                logger.log(Level.FINE, "[Decoder][server] decode request is {0}", request);
+            }
         } catch (Exception e) {
-            e.printStackTrace();
-            System.err.println(e);
+            logger.log(Level.WARNING, "[Decoder][server] decode request failed", e);
             request.setRet(TarsHelper.SERVERDECODEERR);
+        } finally {
+            // Never retain a borrowed Netty ByteBuf slice on the request past decode().
+            request.setInputStream(null);
         }
         return request;
     }
 
-
     /***
+     * Decode request parameters from {@code request.getData()} (legacy entry point).
      *
-     * @param req
+     * @param req decoded request envelope
      */
     public void decodeRequestBody(Request req) {
         TarsServantRequest request = (TarsServantRequest) req;
+        byte[] data = request.getData();
+        ByteBuf bodySlice = (data != null && data.length > 0) ? Unpooled.wrappedBuffer(data) : Unpooled.EMPTY_BUFFER;
+        decodeRequestBody(request, bodySlice, null);
+    }
+
+    private void decodeRequestBody(TarsServantRequest request, ByteBuf bodySlice, ByteBuf frameSlice) {
         if (request.getRet() != TarsHelper.SERVERSUCCESS) {
             return;
         }
@@ -153,11 +227,14 @@ public class TarsDecoder extends ByteToMessageDecoder implements Codec {
             return;
         }
 
-        TarsInputStream jis = request.getInputStream();
-        ClassLoader oldClassLoader = null;
+        Thread currentThread = Thread.currentThread();
+        ClassLoader oldClassLoader = currentThread.getContextClassLoader();
+        ClassLoader protocolClassLoader = resolveProtocolClassLoader();
+        boolean switchedClassLoader = protocolClassLoader != null && protocolClassLoader != oldClassLoader;
         try {
-            oldClassLoader = Thread.currentThread().getContextClassLoader();
-            Thread.currentThread().setContextClassLoader(resolveProtocolClassLoader());
+            if (switchedClassLoader) {
+                currentThread.setContextClassLoader(protocolClassLoader);
+            }
             String methodName = request.getFunctionName();
 
             String servantName = request.getServantName();
@@ -175,14 +252,15 @@ public class TarsDecoder extends ByteToMessageDecoder implements Codec {
             request.setMethodInfo(methodInfo);
             List<TarsMethodParameterInfo> parametersList = methodInfo.getParametersList();
             if (CollectionUtils.isNotEmpty(parametersList)) {
-                Object[] parameters = new Object[parametersList.size()];
-                int i = 0;
+                Object[] parameters = null;
                 if (TarsHelper.VERSION == request.getVersion()) {//request
-                    parameters = decodeRequestBody(request.getData(), methodInfo);
+                    parameters = decodeRequestBody(bodySlice, methodInfo);
                 } else if (TarsHelper.VERSION2 == request.getVersion() || TarsHelper.VERSION3 == request.getVersion()) {
-                    parameters = decodeRequestWupBody(request.getData(), request.getVersion(), request.getCharsetName(), methodInfo);
+                    byte[] data = copySliceToBytes(bodySlice);
+                    request.setData(data);
+                    parameters = decodeRequestWupBody(data, request.getVersion(), request.getCharsetName(), methodInfo);
                 } else if (TarsHelper.VERSIONJSON == request.getVersion()) {
-                    parameters = decodeRequestJsonBody(request.getData(), request.getCharsetName(), methodInfo);
+                    parameters = decodeRequestJsonBody(bodySlice, request.getCharsetName(), methodInfo);
                 } else {
                     request.setRet(TarsHelper.SERVERDECODEERR);
                     System.err.println("un supported protocol, ver=" + request.getVersion());
@@ -194,118 +272,176 @@ public class TarsDecoder extends ByteToMessageDecoder implements Codec {
             if (request.getRet() == TarsHelper.SERVERSUCCESS) {
                 request.setRet(TarsHelper.SERVERDECODEERR);
             }
-            System.err.println(TarsUtil.getHexdump(jis.toByteArray()));
+            if (frameSlice != null && logger.isLoggable(Level.FINE)) {
+                byte[] dump = new byte[frameSlice.writerIndex()];
+                frameSlice.getBytes(0, dump);
+                logger.fine(TarsUtil.getHexdump(dump));
+            }
         } finally {
-            if (oldClassLoader != null) {
-                Thread.currentThread().setContextClassLoader(oldClassLoader);
+            if (switchedClassLoader) {
+                currentThread.setContextClassLoader(oldClassLoader);
             }
         }
-        return;
     }
 
     protected Object[] decodeRequestBody(byte[] data, TarsMethodInfo methodInfo) throws Exception {
-        TarsInputStream jis = new TarsInputStream(data);
+        return decodeRequestBody(data != null ? Unpooled.wrappedBuffer(data) : Unpooled.EMPTY_BUFFER, methodInfo);
+    }
+
+    protected Object[] decodeRequestBody(ByteBuf bodySlice, TarsMethodInfo methodInfo) throws Exception {
+        TarsInputStream jis = TarsInputStream.fromSlice(bodySlice);
         List<TarsMethodParameterInfo> parametersList = methodInfo.getParametersList();
-        Object[] parameters = new Object[parametersList.size()];
-        int i = 0;
+        int size = parametersList.size();
+        Object[] parameters = new Object[size];
         jis.setServerEncoding(charsetName);//set decode charset name
-        Object value = null;
-        for (TarsMethodParameterInfo parameterInfo : parametersList) {
+        for (int i = 0; i < size; i++) {
+            TarsMethodParameterInfo parameterInfo = parametersList.get(i);
+            Object value = jis.read(parameterInfo.getStamp(), parameterInfo.getOrder(), false);
             if (TarsHelper.isHolder(parameterInfo.getAnnotations())) {
-                value = new Holder<>(jis.read(parameterInfo.getStamp(), parameterInfo.getOrder(), false));
+                parameters[i] = new Holder<>(value);
             } else {
-                value = jis.read(parameterInfo.getStamp(), parameterInfo.getOrder(), false);
+                parameters[i] = value;
             }
-            parameters[i++] = value;
         }
         return parameters;
     }
 
     public Response decodeResponse(ByteBuf channelBuffer) throws ProtocolException {
-
-        if (channelBuffer.readableBytes() < 4) {
+        if (channelBuffer.readableBytes() < TarsHelper.HEAD_SIZE) {
             return null;
         }
-        int length = channelBuffer.readInt() - 4;
+        int totalLength = channelBuffer.getInt(channelBuffer.readerIndex());
+        int length = totalLength - TarsHelper.HEAD_SIZE;
 
-        if (length > 10 * 1024 * 1024 || length <= 0) {
-            throw new RuntimeException("the length header of the package must be between 0~10M bytes. data length:"
+        if (length > TarsHelper.PACKAGE_MAX_LENGTH || length <= 0) {
+            channelBuffer.skipBytes(TarsHelper.HEAD_SIZE);
+            throw new ProtocolException("the length header of the package must be between 0~10M bytes. data length:"
                     + Integer.toHexString(length));
         }
-        if (channelBuffer.readableBytes() < length) {
+        if (channelBuffer.readableBytes() < totalLength) {
             return null;
         }
-        byte[] bytes = new byte[length];
-        channelBuffer.readBytes(bytes);
+        channelBuffer.skipBytes(TarsHelper.HEAD_SIZE);
+        ByteBuf frameSlice = channelBuffer.readSlice(length);
         TarsServantResponse response = new TarsServantResponse();
         response.setCharsetName(charsetName);
-        TarsInputStream is = new TarsInputStream(bytes);
+        TarsInputStream is = TarsInputStream.fromSlice(frameSlice);
         is.setServerEncoding(charsetName);
-        response.setVersion(is.read((short) 0, 1, true));
-        response.setPacketType(is.read((byte) 0, 2, true));
-        response.setRequestId(is.read(0, 3, true));
-        response.setMessageType(is.read(0, 4, true));
-        response.setRet(is.read(0, 5, true));
-        if (response.getRet() == 0) {
+        try {
+            response.setVersion(is.read((short) 0, 1, true));
+            response.setPacketType(is.read((byte) 0, 2, true));
+            response.setRequestId(is.read(0, 3, true));
+            response.setMessageType(is.read(0, 4, true));
+            response.setRet(is.read(0, 5, true));
             response.setInputStream(is);
-            decodeResponseBody(response);
-            return response;
-        } else {
-            throw new RuntimeException("server error!");
+            if (rawMode || response.getRequestId() == 0) {
+                decodeRawResponseBody(response);
+                return response;
+            }
+            if (response.getRet() == TarsHelper.SERVERSUCCESS) {
+                decodeResponseBody(response);
+                return response;
+            } else {
+                decodeRawResponseBody(response);
+                return response;
+            }
+        } catch (ProtocolException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ProtocolException("failed to decode tars response", e);
+        } finally {
+            // Never retain a borrowed Netty ByteBuf slice on the response past decode().
+            response.setInputStream(null);
         }
+    }
+
+    private void decodeRawResponseBody(TarsServantResponse response) {
+        TarsInputStream is = response.getInputStream();
+        ByteBuf bodySlice = is.readBytesSlice(6, false);
+        response.setData(copySliceToBytes(bodySlice));
+        decodeResponseTrailer(response, is);
+    }
+
+    private void decodeResponseTrailer(TarsServantResponse response, TarsInputStream is) {
+        response.setStatus(readOptionalStringMap(is, 7));
+        String desc = is.readString(8, false);
+        if (desc != null && !desc.isEmpty()) {
+            response.setRemark(desc);
+        }
+        response.setContext(readOptionalStringMap(is, 9));
     }
 
     public void decodeResponseBody(ServantResponse resp) throws ProtocolException {
         TarsServantResponse response = (TarsServantResponse) resp;
-        TarsServantRequest request = (TarsServantRequest) TicketFeature.getFeature(resp.getRequestId()).getRequest();
+        TicketFeature ticketFeature = TicketFeature.getFeature(resp.getRequestId());
+        if (ticketFeature == null) {
+            decodeRawResponseBody(response);
+            return;
+        }
+        TarsServantRequest request = (TarsServantRequest) ticketFeature.getRequest();
+        if (request == null || request.getMethodInfo() == null) {
+            decodeRawResponseBody(response);
+            return;
+        }
         if (request.isAsync()) {
+            decodeRawResponseBody(response);
             return;
         }
         TarsInputStream is = response.getInputStream();
-
-        byte[] data = is.read(new byte[]{}, 6, true);
-        TarsInputStream jis = new TarsInputStream(data);
-        jis.setServerEncoding(response.getCharsetName());
+        ByteBuf bodySlice = is.readBytesSlice(6, false);
 
         TarsMethodInfo methodInfo = request.getMethodInfo();
         TarsMethodParameterInfo returnInfo = methodInfo.getReturnInfo();
 
-        Object[] results;
+        TarsInputStream jis = TarsInputStream.fromSlice(bodySlice);
+        jis.setServerEncoding(charsetName);
         try {
-            results = decodeResponseBody(data, methodInfo);
+            if (returnInfo != null && Void.TYPE != returnInfo.getType()) {
+                response.setResult(jis.read(returnInfo.getStamp(), returnInfo.getOrder(), true));
+            }
+            List<TarsMethodParameterInfo> list = methodInfo.getParametersList();
+            if (list != null && !list.isEmpty()) {
+                Object[] methodParameters = request.getMethodParameters();
+                for (int i = 0, size = list.size(); i < size; i++) {
+                    TarsMethodParameterInfo info = list.get(i);
+                    if (!TarsHelper.isHolder(info.getAnnotations())) {
+                        continue;
+                    }
+                    Object holderValue = jis.read(info.getStamp(), info.getOrder(), true);
+                    Object holderObj = methodParameters[info.getOrder() - 1];
+                    if (holderObj instanceof Holder<?>) {
+                        @SuppressWarnings("unchecked")
+                        Holder<Object> holder = (Holder<Object>) holderObj;
+                        holder.value = holderValue;
+                    } else {
+                        TarsHelper.setHolderValue(holderObj, holderValue);
+                    }
+                }
+            }
+        } catch (ProtocolException e) {
+            throw e;
         } catch (Exception e) {
             throw new ProtocolException(e);
         }
-        int i = 0;
-        if (returnInfo != null && Void.TYPE != returnInfo.getType()) {
-            response.setResult(results[i++]);
-        }
-
-        List<TarsMethodParameterInfo> list = methodInfo.getParametersList();
-        for (TarsMethodParameterInfo info : list) {
-            if (!TarsHelper.isHolder(info.getAnnotations())) {
-                continue;
-            }
-            try {
-                TarsHelper.setHolderValue(request.getMethodParameters()[info.getOrder() - 1], results[i++]);
-            } catch (Exception e) {
-                throw new ProtocolException(e);
-            }
-        }
-        response.setStatus((HashMap<String, String>) is.read(TarsHelper.STAMP_MAP, 7, false));
+        decodeResponseTrailer(response, is);
     }
 
     protected Object[] decodeResponseBody(byte[] data, TarsMethodInfo methodInfo) throws Exception {
+        return decodeResponseBody(data != null ? Unpooled.wrappedBuffer(data) : Unpooled.EMPTY_BUFFER, methodInfo);
+    }
+
+    protected Object[] decodeResponseBody(ByteBuf bodySlice, TarsMethodInfo methodInfo) throws Exception {
         TarsMethodParameterInfo returnInfo = methodInfo.getReturnInfo();
         List<Object> values = new ArrayList<Object>();
-        TarsInputStream jis = new TarsInputStream(data);
+        TarsInputStream jis = TarsInputStream.fromSlice(bodySlice);
         jis.setServerEncoding(charsetName);
 
         if (returnInfo != null && Void.TYPE != returnInfo.getType()) {
             values.add(jis.read(returnInfo.getStamp(), returnInfo.getOrder(), true));
         }
         List<TarsMethodParameterInfo> list = methodInfo.getParametersList();
-        for (TarsMethodParameterInfo info : list) {
+        for (int i = 0, size = list.size(); i < size; i++) {
+            TarsMethodParameterInfo info = list.get(i);
             if (!TarsHelper.isHolder(info.getAnnotations())) {
                 continue;
             }
@@ -382,8 +518,16 @@ public class TarsDecoder extends ByteToMessageDecoder implements Codec {
 
     protected Object[] decodeRequestJsonBody(byte[] data, String charset,
                                              TarsMethodInfo methodInfo) throws Exception {
+        return decodeRequestJsonBody(data != null ? Unpooled.wrappedBuffer(data) : Unpooled.EMPTY_BUFFER, charset, methodInfo);
+    }
+
+    protected Object[] decodeRequestJsonBody(ByteBuf bodySlice, String charset,
+                                             TarsMethodInfo methodInfo) throws Exception {
         // 解析json串
-        JsonObject jsonObject = JsonProvider.fromJson(new String(data, charset), JsonObject.class);
+        String json = (bodySlice != null && bodySlice.isReadable())
+                ? bodySlice.toString(resolveCharset(charset))
+                : "{}";
+        JsonObject jsonObject = JsonProvider.fromJson(json, JsonObject.class);
 
         // 按字段反序列化
         int i = 0;

@@ -15,39 +15,70 @@
  */
 package com.qq.tars.common.util;
 
-import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class DyeingKeyCache {
-	
-	private static final DyeingKeyCache instance = new DyeingKeyCache();
-	
-	private static final TableUtil<String, String, String> cache_table = TableUtil.getTable();
-	
-	private final ReentrantReadWriteLock readWriteLock = new ReentrantReadWriteLock();
-	
-	private DyeingKeyCache() {
-	}
-	
-	public static DyeingKeyCache getInstance() {
-		return instance;
-	}
-	
-	public String get(String servantName, String interfaceName) {
-		try {
-			readWriteLock.readLock().lock();
-			return cache_table.get(servantName, interfaceName);
-		} finally {
-			readWriteLock.readLock().unlock();
-		}
-	}
-	
-	public void set(String servantName, String interfaceName, String routeKey) {
-		try {
-			readWriteLock.writeLock().lock();
-			cache_table.set(servantName, interfaceName, routeKey);
-		} finally {
-			readWriteLock.writeLock().unlock();
-		}
-	}
+
+    private static final DyeingKeyCache instance = new DyeingKeyCache();
+
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> cache = new ConcurrentHashMap<>();
+
+    private final Object writeLock = new Object();
+
+    private volatile boolean empty = true;
+
+    private DyeingKeyCache() {
+    }
+
+    public static DyeingKeyCache getInstance() {
+        return instance;
+    }
+
+    public boolean isEmpty() {
+        return empty;
+    }
+
+    public String get(String servantName, String interfaceName) {
+        if (empty || servantName == null || interfaceName == null) {
+            return null;
+        }
+        ConcurrentHashMap<String, String> columns = cache.get(servantName);
+        return columns != null ? columns.get(interfaceName) : null;
+    }
+
+    public void set(String servantName, String interfaceName, String routeKey) {
+        if (servantName == null || interfaceName == null) {
+            return;
+        }
+        synchronized (writeLock) {
+            if (routeKey == null) {
+                ConcurrentHashMap<String, String> columns = cache.get(servantName);
+                if (columns != null) {
+                    columns.remove(interfaceName);
+                    if (columns.isEmpty()) {
+                        cache.remove(servantName);
+                    }
+                }
+                empty = cache.isEmpty();
+            } else {
+                ConcurrentHashMap<String, String> columns = cache.get(servantName);
+                if (columns == null) {
+                    columns = new ConcurrentHashMap<>();
+                    columns.put(interfaceName, routeKey);
+                    cache.put(servantName, columns);
+                } else {
+                    columns.put(interfaceName, routeKey);
+                }
+                empty = false;
+            }
+        }
+    }
+
+    public void clear() {
+        synchronized (writeLock) {
+            cache.clear();
+            empty = true;
+        }
+    }
 
 }

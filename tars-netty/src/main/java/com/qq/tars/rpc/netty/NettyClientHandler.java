@@ -1,7 +1,8 @@
 package com.qq.tars.rpc.netty;
 
-import com.google.common.collect.Maps;
 import com.qq.tars.client.ServantProxyConfig;
+import com.qq.tars.client.push.PushCallback;
+import com.qq.tars.client.push.PushCallbackDispatcher;
 import com.qq.tars.client.rpc.ChannelHandler;
 import com.qq.tars.client.rpc.TicketFeature;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
@@ -10,24 +11,27 @@ import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandler.Sharable;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
+import io.netty.util.Attribute;
+import io.netty.util.AttributeKey;
+import java.io.IOException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-
-import java.util.Map;
 
 @Sharable
 public class NettyClientHandler extends ChannelDuplexHandler {
     private static final Logger logger = Logger.getLogger(NettyClientHandler.class.getName());
-    private static final Map<Channel, NettyChannel> CHANNEL_MAP = Maps.newConcurrentMap();
+    private static final AttributeKey<NettyChannel> CHANNEL_ATTR =
+            AttributeKey.valueOf(NettyClientHandler.class, "NETTY_CHANNEL");
 
     public static NettyChannel getOrAddChannel(Channel ioChannel, ServantProxyConfig config) {
         if (ioChannel == null) {
             return null;
         }
-        NettyChannel channel = CHANNEL_MAP.get(ioChannel);
+        Attribute<NettyChannel> attr = ioChannel.attr(CHANNEL_ATTR);
+        NettyChannel channel = attr.get();
         if (channel == null) {
             NettyChannel nettyChannel = new NettyChannel(ioChannel, config);
-            channel = CHANNEL_MAP.putIfAbsent(ioChannel, nettyChannel);
+            channel = attr.setIfAbsent(nettyChannel);
             if (channel == null) {
                 return nettyChannel;
             }
@@ -37,31 +41,39 @@ public class NettyClientHandler extends ChannelDuplexHandler {
 
     public static void removeBrokenChannel(Channel channel) {
         if (channel != null && !channel.isActive()) {
-            final NettyChannel nettyChannel = CHANNEL_MAP.remove(channel);
-            if (null != nettyChannel) {
+            final NettyChannel nettyChannel = channel.attr(CHANNEL_ATTR).getAndSet(null);
+            if (nettyChannel != null && logger.isLoggable(Level.INFO)) {
                 logger.info("Remove channel [" + nettyChannel + "] from NettyChannelManager");
-            } else {
-                logger.info("the channel [" + nettyChannel + "] already removed");
             }
         }
-
     }
 
     private final ServantProxyConfig servantProxyConfig;
     private final ChannelHandler channelHeader;
+    private final NettyServantClient client;
+    private final boolean hasCustomHandler;
 
     public NettyClientHandler(ChannelHandler handler, ServantProxyConfig servantProxyConfig) {
+        this(handler, servantProxyConfig, null);
+    }
+
+    public NettyClientHandler(ChannelHandler handler, ServantProxyConfig servantProxyConfig, NettyServantClient client) {
         this.channelHeader = handler;
         this.servantProxyConfig = servantProxyConfig;
+        this.client = client;
+        this.hasCustomHandler = handler != null && !(handler instanceof NettyTransporterFactory.InnerDefaultClientHandler);
     }
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
+        Channel ch = ctx.channel();
         try {
-            NettyChannel channel = getOrAddChannel(ctx.channel(), servantProxyConfig);
-            channelHeader.connected(channel.getChannel());
+            getOrAddChannel(ch, servantProxyConfig);
+            if (hasCustomHandler) {
+                channelHeader.connected(ch);
+            }
         } finally {
-            removeBrokenChannel(ctx.channel());
+            removeBrokenChannel(ch);
         }
     }
 
@@ -70,47 +82,78 @@ public class NettyClientHandler extends ChannelDuplexHandler {
      */
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        try {
-            NettyChannel nettyChannel = getOrAddChannel(ctx.channel(), servantProxyConfig);
-            TarsServantResponse response = (TarsServantResponse) msg;
-            if (logger.isLoggable(Level.FINE)) {
-                System.out.println();
-                logger.fine("[tars]netty receive message id is " + response.getRequestId());
+        TarsServantResponse response = (TarsServantResponse) msg;
+        final int requestId = response.getRequestId();
+        if (logger.isLoggable(Level.FINE)) {
+            logger.fine("[tars]netty receive message id is " + requestId);
+        }
+        if (requestId == 0) {
+            PushCallback callback = client != null ? client.getPushCallback() : null;
+            if (response.isReconnectMessage()) {
+                logger.info("[tars] received _reconnect_ notice from server");
+                if (callback != null) {
+                    PushCallbackDispatcher.dispatchReconnect(callback);
+                }
+                if (client != null) {
+                    client.handleReconnectNotice();
+                }
+                return;
             }
-            TicketFeature.getFeature(response.getRequestId()).complete(msg);
-            channelHeader.received(nettyChannel.getChannel(), msg);
-        } finally {
-            removeBrokenChannel(ctx.channel());
+            if (callback != null) {
+                PushCallbackDispatcher.dispatch(callback, response.getData());
+            }
+            if (hasCustomHandler) {
+                channelHeader.received(ctx.channel(), msg);
+            }
+            return;
+        }
+        TicketFeature feature = TicketFeature.removeFeature(requestId);
+        if (feature != null) {
+            feature.complete(response);
+        }
+        if (hasCustomHandler) {
+            channelHeader.received(ctx.channel(), msg);
         }
     }
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+        Channel ch = ctx.channel();
         try {
             cause.printStackTrace();
-            NettyChannel channel = getOrAddChannel(ctx.channel(), servantProxyConfig);
-            channelHeader.caught(channel.getChannel(), cause);
+            if (hasCustomHandler) {
+                channelHeader.caught(ch, cause);
+            }
         } finally {
-            removeBrokenChannel(ctx.channel());
+            removeBrokenChannel(ch);
         }
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        NettyChannel channel = getOrAddChannel(ctx.channel(), servantProxyConfig);
+        Channel ch = ctx.channel();
         try {
-            channelHeader.disconnected(channel.getChannel());
+            String remote = ch.remoteAddress() != null ? ch.remoteAddress().toString() : "";
+            TicketFeature.failChannelFeatures(ch, new IOException("Connection closed: " + remote));
+            PushCallback callback = client != null ? client.getPushCallback() : null;
+            if (callback != null) {
+                PushCallbackDispatcher.dispatchClose(callback, remote);
+            }
+            if (hasCustomHandler) {
+                channelHeader.disconnected(ch);
+            }
         } finally {
-            removeBrokenChannel(ctx.channel());
+            removeBrokenChannel(ch);
         }
     }
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
             throws Exception {
-        super.write(ctx, msg, promise);
-        NettyChannel channel = getOrAddChannel(ctx.channel(), servantProxyConfig);
-        channelHeader.send(channel.getChannel(), msg);
+        ctx.write(msg, promise);
+        if (hasCustomHandler) {
+            channelHeader.send(ctx.channel(), msg);
+        }
     }
 
     @Override
