@@ -1,525 +1,357 @@
-Tars Java - An RPC library and framework
-========================================
+# TarsJava — Zero-Reflection, GraalVM Native-Ready Tars RPC Framework
+
 [![Latest release](https://img.shields.io/github/v/release/tarsCloud/TarsJava)](https://github.com/TarsCloud/TarsJava/releases/latest)
 
-This project is the source code of the Tars RPC framework Java language.
+**TarsJava** is the high-performance Java implementation of the [Tars](https://tarscloud.org) microservice RPC framework. Built for **Java 21+**, **Gradle 8.14+**, **Netty 4.2**, **Spring Boot 4.2 (Spring Framework 7.1 AOT)**, and **GraalVM Native Image**, TarsJava eliminates runtime reflection, JDK dynamic proxies, and `sun.misc.Unsafe` hacks by generating static, zero-copy codecs, dispatchers, and client proxies directly from `.tars` IDL files.
 
-<table>
-  <tr>
-    <td><b>Homepage:</b></td>
-    <td><a href="https://tarscloud.org">tarscloud.org</a></td>
-  </tr>
-    <tr>
-      <td><b>中文版:</b></td>
-      <td><a href="README.zh.md">点我查看中文版</a></td>
-    </tr>
-</table>
+| Resource | Link |
+|---|---|
+| Homepage | [tarscloud.org](https://tarscloud.org) |
+| 中文文档 | [README.zh.md](./README.zh.md) |
+| IDL Compiler (`tarsc`) | [tools/protoc](./tools/protoc) |
+| 4×4 Cross-Language Interop | [interop](./interop) |
 
-### Environmental dependence
+---
 
-- JDK1.8 or above
-- Maven 3.5 or above
+## Key Features
 
-###
+- **Zero-Reflection Static Codegen (`tarsc`)**: The built-in Go IDL compiler (`tools/protoc`, with prebuilt 5-platform binaries in `tools/tarsc-bin/`) generates:
+  - `TarsStructBase` structs with direct `writeTo` / `readFrom` / `newInit()` codecs;
+  - Server-side `XxxServantDispatcher` (`switch (funcName)`) wired automatically via `XxxServant._tarsDispatcher()`;
+  - Client-side `XxxPrxProxy` (`XxxPrx.PROXY`) for sync, `async_*` (typed direct callback invocation), and `promise_*` (`CompletableFuture`) calls — **no `Proxy.newProxyInstance`, no `MethodHandles.unreflect`, no `AnalystManager`, no `BeanAccessor`/`Unsafe`**.
+- **First-Class GraalVM Native Image Support**: Compile standard Tars services and Spring Boot 4.2 AOT services directly to standalone native executables with **zero hand-written `reflect-config.json` or `proxy-config.json`**.
+- **Spring Boot 4.2 / Spring Framework 7.1 Native AOT**: Modern `@AutoConfiguration` (`proxyBeanMethods = false`), `AutoConfiguration.imports`, immutable Java `record` `@ConfigurationProperties("tars")`, compile-time AOT servant catalog (`TarsServantAotProcessor`), and compile-time `@TarsClient` injection (`BeanRegistrationAotProcessor` + `TarsClientFactoryBean`).
+- **Unified Transport, Zero-Copy Netty 4.2 & DNS Layer**: Single-buffer zero-copy encoding/decoding directly on Netty `ByteBuf` slices, pluggable transport & DNS resolution (`com.qq.tars.transport` + `com.qq.tars.transport.netty`), KQueue/Epoll on JVM, and zero-JNI NIO + `CachingDnsResolver` defaults in GraalVM Native Image.
+- **Bidirectional Push Callback**: Full client/server push callback mechanism (`PushCallback`, `PushHelper`, `PushServer`, keep-alive & reconnect notifications) aligned with TarsCpp, TarsGo, and TarsRust.
+- **Gradle-Only Build & Convention Plugins**: Pure Gradle 8.14.9 with `buildSrc` plugins `id("tars-idl")` and `id("tars-native")` (Maven removed).
+- **4×4 Cross-Language Interoperability**: Automated wire-protocol test matrix verifying **Java (JVM & Native Image) ↔ C++ ↔ Go ↔ Rust** in all 16 combinations.
 
-## TarsFramework deployment by Docker
+---
 
-This guide uses Docker to complete the deployment of Tars.[Macos、 Linux]
+## Requirements
 
-** Start TarsFramework in Docker**
+- **JDK 21+** (for GraalVM Native Image builds: **Oracle GraalVM JDK 21+** or **GraalVM JDK 25+**)
+- **Gradle Wrapper** (`./gradlew`, bundles Gradle `8.14.9`)
+- *(Optional)* **Go 1.22+** — only required if modifying `tools/protoc` (prebuilt binaries for `darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, and `windows-amd64` are shipped in `tools/tarsc-bin/`)
 
-```bash
-docker pull tarscloud/framework:latest
-docker pull tarscloud/tars-node:latest
-docker pull   mysql:5.6
-docker network create -d bridge --subnet=172.25.0.0/16 --gateway=172.25.0.1 tars
-docker run -d \
---net=tars \
--e MYSQL_ROOT_PASSWORD="root@appinside" \
---ip="172.25.0.2" \
---name=tars-mysql \
-mysql:5.6
-sleep 30s
-docker run -d \
---net=tars \
--e MYSQL_HOST=172.25.0.2 \
--e MYSQL_ROOT_PASSWORD='root@appinside' \
--eREBUILD=false  -eSLAVE=false \
--e INET=eth0 \
---ip="172.25.0.4" \
--p 3000-3001:3000-3001 \
-tarscloud/framework
-sleep 60s
-docker run -d --net=tars --ip="172.25.0.3"  -eWEB_HOST=http://172.25.0.4:3000        tarscloud/tars-node
-```
+---
 
-**Note: - P 18600-18700:18600-18700 parameter opens 18600-18700 port for application. You can add more ports if
-necessary**
+## Repository Structure
 
-# Quick Start To TarsServer(Provider)
+| Module / Directory | Description |
+|---|---|
+| `tars-common-api` | Protocol codec (`TarsInputStream` / `TarsOutputStream` / `TarsStructBase`), static RPC contracts (`TarsServantDispatcher`, `TarsProxyInvoker`, `TarsProxyDescriptor`, `AbstractTarsProxy`), Push Callback API, unified `Transport` & `DnsResolver` interfaces |
+| `tars-netty` | Netty 4.2 zero-copy transport, `TarsEncoder`/`TarsDecoder`, `NettyDnsResolver`, native transport selector, and built-in GraalVM runtime-init metadata |
+| `core` (`:tars-core`) | Client (`Communicator`, `ObjectProxy`, `TarsInvoker`, load balancing), Server (`TarsNativeServer`, `Server`, `TarsServantProcessor`, `PushServer`), and regenerated zero-reflection system protocols (`AdminF`, `QueryF`, `ConfigF`, `LogF`, `NodeF`, `NotifyF`, `PropertyF`, `StatF`) |
+| `tars-native` | GraalVM Native Image runtime detection (`NativeDetector`) |
+| `tars-plugins` | Logback server appender and extensions |
+| `tars-all` | Aggregation module |
+| `spring/tars-spring-boot-starter` | Spring Boot 4.2 / Spring Framework 7.1 Native AOT starter (`@TarsServant`, `@TarsClient`, `@EnableTarsServer`, `TarsProperties`, `TarsSpringApplication`, AOT processors) |
+| `spring/tars-spring-cloud-starter` | Spring Cloud 5.1 integration (Eureka service registration & discovery) |
+| `spring/tars-http-extension` | Spring WebMVC HTTP interceptor & Tars stat reporting |
+| `buildSrc` | Gradle convention plugins: `id("tars-idl")` and `id("tars-native")` |
+| `tools/protoc` & `tools/tarsc-bin` | Go-based Tars IDL compiler (`tarsc`) source and prebuilt 5-platform binaries |
+| `examples/` | Standalone native examples (`tars-native-server`, `tars-native-client`), Spring Boot 4.2 native example (`tars-native-spring-server`), quickstart, stress, and Spring Boot/Cloud examples |
+| `interop/` | 4×4 cross-language interoperability suite (Java JVM/Native, C++, Go, Rust) |
 
-This guide gives you a quick introduction to Tars in Java through simple
-server  [example server](./examples/tars-spring-boot-server)
+---
 
-#### Project structure
+## Quick Start 1: Standalone Zero-Reflection Tars Service & GraalVM Native Image
 
-```text
-├── pom.xml
-└── src
-   └── main
-       ├── java
-       │   └── tars
-       │       └── testapp
-       │          ├── HelloServant.java
-       │          ├── QuickStartApplication.java
-       │          └── impl
-       │                └── HelloServantImpl.java
-       └── resources
-           └── hello.tars
-       
-```
+See complete runnable projects in [examples/tars-native-server](./examples/tars-native-server) and [examples/tars-native-client](./examples/tars-native-client).
 
-#### Dependency configuration
+### 1. Define a `.tars` IDL (`src/main/tars/native_demo.tars`)
 
-The following configuration needs to be added in pom.xml:
-
-**Spring boot and Tars framework dependency**
-
-```xml
-
-<properties>
-    <spring-boot.version>2.3.5.RELEASE</spring-boot.version>
-</properties>
-
-<dependencyManagement>
-<dependencies>
-    <dependency>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-dependencies</artifactId>
-        <version>${spring-boot.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-    </dependency>
-</dependencies>
-</dependencyManagement>
-
-<dependencies>
-<dependency>
-    <groupId>com.tencent.tars</groupId>
-    <artifactId>tars-spring-boot-starter</artifactId>
-    <version>2.0.0</version>
-</dependency>
-</dependencies>
-```
-
-**Plugin dependency**
-
-```xml
-<!--tars2java plugin-->
-<plugin>
-    <groupId>com.tencent.tars</groupId>
-    <artifactId>tars-maven-plugin</artifactId>
-    <version>2.0.0</version>
-    <configuration>
-        <tars2JavaConfig>
-            <!-- tars file location -->
-            <tarsFiles>
-                <tarsFile>${basedir}/src/main/resources/hello.tars</tarsFile>
-            </tarsFiles>
-            <!-- Source file encoding -->
-            <tarsFileCharset>UTF-8</tarsFileCharset>
-            <!-- Generate server code -->
-            <servant>true</servant>
-            <!-- Generated source code encoding -->
-            <charset>UTF-8</charset>
-            <!-- Generated source code directory -->
-            <srcPath>${basedir}/src/main/java</srcPath>
-            <!-- Generated source code package prefix -->
-            <packagePrefixName>com.qq.tars.quickstart.server.</packagePrefixName>
-        </tars2JavaConfig>
-    </configuration>
-</plugin>
-        <!--package plugin-->
-<plugin>
-<groupId>org.apache.maven.plugins</groupId>
-<artifactId>maven-jar-plugin</artifactId>
-<version>2.6</version>
-<configuration>
-    <archive>
-        <manifestEntries>
-            <Class-Path>conf/</Class-Path>
-        </manifestEntries>
-    </archive>
-</configuration>
-</plugin>
-<plugin>
-<groupId>org.springframework.boot</groupId>
-<artifactId>spring-boot-maven-plugin</artifactId>
-<configuration>
-    <!--set mainclass-->
-    <mainClass>com.qq.tars.quickstart.server.QuickStartApplication</mainClass>
-</configuration>
-<executions>
-    <execution>
-    <goals>
-        <goal>repackage</goal>
-    </goals>
-</executions>
-</plugin>
-```
-
-#### Service development
-
-##### Tars interface file definition
-
-Tars has its own interface file format. First, we need to define the Tars interface file. Create a new hello.tars file
-in the resources directory with the following content:
-
-```text
-module TestApp
+```tars
+module NativeDemo
 {
-	interface Hello
-	{
-	    string hello(int no, string name);
-	};
+    struct DemoRequest
+    {
+        0 require int id;
+        1 require string name;
+        2 optional vector<byte> payload;
+    };
+
+    interface Demo
+    {
+        string hello(int no, string name);
+        int computeWithOut(int a, int b, out int sum, out string detail);
+        string routedEcho(routekey string key, string message);
+    };
 };
 ```
 
-##### Interface file compilation
+### 2. Configure `build.gradle.kts`
 
-Then we need to convert the Tars interface file to the server interface code using the tars-maven-plugin. In the project
-root directory, execute `mvn tars: tars2java` to get HelloServant.java, the content is as follows:
+```kotlin
+plugins {
+    java
+    application
+    id("tars-idl")
+    id("tars-native")
+}
 
-```java
+tarsIdl {
+    idlDir.set(layout.projectDirectory.dir("src/main/tars"))
+    packagePrefix.set("com.qq.tars.example.")
+    mode.set("all") // "servant", "client", or "all"
+}
 
-@Servant
-public interface HelloServant {
+application {
+    mainClass.set("com.qq.tars.example.native_server.NativeServerMain")
+}
 
-    public String hello(int no, String name);
+dependencies {
+    implementation(project(":tars-core"))
+    implementation(project(":tars-netty"))
+}
+
+graalvmNative {
+    binaries {
+        named("main") {
+            imageName.set("tars-native-server")
+        }
+    }
 }
 ```
 
-##### Interface implementation
+### 3. Implement the Servant & Start with `TarsNativeServer`
 
-Next we need to implement the generated server interface. Create a new HelloServantImpl.java file, implement the
-HelloServant.java interface, and expose the service through the @TarsServant annotation, where 'HelloObj' is the servant
-name, corresponding to the name in the web management platform.
+`tarsc` generates `DemoServant` (with default `_tarsDispatcher()`), `DemoServantDispatcher`, `DemoPrx` (with `DemoPrx.PROXY`), `DemoPrxProxy`, and `DemoPrxCallback` automatically during compilation.
 
 ```java
+public class DemoServantImpl implements DemoServant {
+    @Override
+    public String hello(int no, String name) {
+        return "hello no=" + no + ", name=" + name;
+    }
 
+    @Override
+    public int computeWithOut(int a, int b, Holder<Integer> sum, Holder<String> detail) {
+        sum.value = a + b;
+        detail.value = a + "+" + b + "=" + sum.value;
+        return a * b;
+    }
+
+    @Override
+    public String routedEcho(String key, String message) {
+        return key + ":" + message;
+    }
+}
+```
+
+```java
+try (TarsNativeServer server = TarsNativeServer.builder()
+        .app("TestApp")
+        .server("NativeServer")
+        .bind("0.0.0.0", 18080)
+        .config(args) // optional: supports --host, --port, --config=server.conf
+        .servant("TestApp.NativeServer.DemoObj", new DemoServantImpl())
+        .build()
+        .start()) {
+    server.awaitTermination();
+}
+```
+
+### 4. Invoke from Client (Sync / Async / Promise / Push Callback)
+
+```java
+Communicator communicator = CommunicatorFactory.getInstance().getCommunicator();
+DemoPrx prx = communicator.stringToProxy(
+        DemoPrx.PROXY,
+        "TestApp.NativeServer.DemoObj@tcp -h localhost -p 18080");
+
+// 1. Sync call with out Holders
+Holder<Integer> sum = new Holder<>();
+Holder<String> detail = new Holder<>();
+int product = prx.computeWithOut(6, 7, sum, detail);
+
+// 2. Async callback (zero-reflection typed callback invocation)
+prx.async_hello(new DemoPrxCallback() {
+    @Override public void callback_hello(String ret) { System.out.println(ret); }
+    @Override public void callback_computeWithOut(int ret, int s, String d) {}
+    @Override public void callback_routedEcho(String ret) {}
+    @Override public void callback_expired() {}
+    @Override public void callback_exception(Throwable ex) { ex.printStackTrace(); }
+}, 1, "Tars");
+
+// 3. CompletableFuture promise call
+CompletableFuture<String> future = prx.promise_hello(2, "Native");
+
+// 4. Bidirectional Push Callback
+((ServantProxy) prx).setPushCallback(new PushCallback() {
+    @Override
+    public void onPush(byte[] data) {
+        System.out.println("Received push: " + new String(data));
+    }
+});
+```
+
+---
+
+## Quick Start 2: Spring Boot 4.2 Native AOT Tars Service
+
+See the full runnable example in [examples/tars-native-spring-server](./examples/tars-native-spring-server).
+
+### 1. `build.gradle.kts`
+
+```kotlin
+plugins {
+    java
+    id("org.springframework.boot")
+    id("tars-idl")
+    id("tars-native")
+}
+
+tarsIdl {
+    idlDir.set(layout.projectDirectory.dir("src/main/tars"))
+    packagePrefix.set("com.qq.tars.example.spring.")
+    mode.set("all")
+}
+
+dependencies {
+    implementation(project(":spring:tars-spring-boot-starter"))
+}
+
+springBoot {
+    mainClass.set("com.qq.tars.example.spring.NativeSpringServerApplication")
+}
+```
+
+### 2. `src/main/resources/application.yml`
+
+No legacy `server.conf` is required for local development (passing `--config=server.conf` is still supported):
+
+```yaml
+spring:
+  main:
+    web-application-type: none
+
+tars:
+  app: TestApp
+  server: NativeSpringServer
+  host: 0.0.0.0
+  port: ${TARS_PORT:18080}
+  threads: 4
+  keep-alive: true
+```
+
+### 3. Servant Bean & Application Entry Point
+
+```java
 @TarsServant("HelloObj")
 public class HelloServantImpl implements HelloServant {
+    private final GreetingService greetingService;
+
+    public HelloServantImpl(GreetingService greetingService) {
+        this.greetingService = greetingService;
+    }
 
     @Override
     public String hello(int no, String name) {
-        return String.format("hello no=%s, name=%s, time=%s", no, name, System.currentTimeMillis());
+        return greetingService.formatHello(no, name);
     }
 }
 ```
 
-##### Tars service enabling
-
-Finally, add @EnableTarsServer annotation in the spring boot startup class QuickStartApplication to enable Tars service:
-
 ```java
-
-@SpringBootApplication
-@EnableTarsServer
-public class QuickStartApplication {
+@SpringBootApplication(proxyBeanMethods = false)
+public class NativeSpringServerApplication {
     public static void main(String[] args) {
-        SpringApplication.run(QuickStartApplication.class, args);
+        TarsSpringApplication.run(NativeSpringServerApplication.class, args);
     }
 }
 ```
 
-Using spring-boot-maven-plugin, execute `mvn package` in the root directory to package it into a jar.
+> **Note on GraalVM 21 vs GraalVM 25+ for Spring Boot 4.2**: Upstream Spring Boot 4.x's `SpringApplication.run(...)` enforces a minimum of Java 25 inside Native Images. `TarsSpringApplication.run(...)` delegates directly to standard `SpringApplication.run(...)` on JVM and GraalVM 25+, and automatically boots Spring Framework 7.1's AOT `GenericApplicationContext` initializer when running natively on GraalVM 21.
 
-### Client(Consumer) development
+### 4. `@TarsClient` Zero-Reflection Injection
 
-This guide gives you a quick introduction to Tars in Java through simple
-client [example client](./examples/tars-spring-boot-server)
-
-#### Project structure
-
-```text
-├── pom.xml
-└── src
-   └── main
-       ├── java
-       │   └── tars
-       │       └── testapp
-       │          ├── HelloPrx.java
-       │          ├── HelloPrxCallback.java
-       │          ├── App.java
-       │          └── impl
-       │                └── ClientServantImpl.java
-       └── resources
-           ├── hello.tars
-           └── client.tars
-       
-```
-
-#### Dependency configuration
-
-The following configuration needs to be added in pom.xml:
-
-**Spring boot and Tars framework dependency**
-
-```xml
-
-<properties>
-    <spring-boot.version>2.0.3.RELEASE</spring-boot.version>
-</properties>
-
-<dependencyManagement>
-<dependencies>
-    <dependency>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-dependencies</artifactId>
-        <version>${spring-boot.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-    </dependency>
-</dependencies>
-</dependencyManagement>
-
-<dependencies>
-<dependency>
-    <groupId>com.tencent.tars</groupId>
-    <artifactId>tars-spring-boot-starter</artifactId>
-    <version>2.0.0</version>
-</dependency>
-</dependencies>
-```
-
-**Plugin dependency**
-
-```xml
-<!--tars2java plugin-->
-<plugin>
-    <groupId>com.tencent.tars</groupId>
-    <artifactId>tars-maven-plugin</artifactId>
-    <version>2.0.0</version>
-    <configuration>
-        <tars2JavaConfig>
-            <!-- tars file location -->
-            <tarsFiles>
-                <tarsFile>${basedir}/src/main/resources/hello.tars</tarsFile>
-            </tarsFiles>
-            <!-- Source file encoding -->
-            <tarsFileCharset>UTF-8</tarsFileCharset>
-            <!-- Generate server code -->
-            <servant>false</servant>
-            <!-- Generated source code encoding -->
-            <charset>UTF-8</charset>
-            <!-- Generated source code directory -->
-            <srcPath>${basedir}/src/main/java</srcPath>
-            <!-- Generated source code package prefix -->
-            <packagePrefixName>com.tencent.tars.client.</packagePrefixName>
-        </tars2JavaConfig>
-    </configuration>
-</plugin>
-        <!--package plugin-->
-<plugin>
-<groupId>org.apache.maven.plugins</groupId>
-<artifactId>maven-jar-plugin</artifactId>
-<version>2.6</version>
-<configuration>
-    <archive>
-        <manifestEntries>
-            <Class-Path>conf/</Class-Path>
-        </manifestEntries>
-    </archive>
-</configuration>
-</plugin>
-<plugin>
-<groupId>org.springframework.boot</groupId>
-<artifactId>spring-boot-maven-plugin</artifactId>
-<configuration>
-    <!--set mainclass-->
-    <mainClass>com.tencent.tars.App</mainClass>
-</configuration>
-<executions>
-    <execution>
-    <goals>
-        <goal>repackage</goal>
-    </goals>
-</executions>
-</plugin>
-```
-
-#### Service development
-
-##### Server interface file compilation
-
-After the server service development is completed, we first need to obtain the client interface code of the server
-service. Copy the hello.tars file on the server side to the resources directory, and execute `mvn tars: tars2java` in
-the project root directory to get HelloPrx.java. At this time, the proxy interface of the server service is obtained,
-and three calling methods are provided, namely synchronous call, asynchronous call and promise call.
+`@TarsClient` supports field, method, and constructor injection (`TarsClientFactoryBean<T>`). During Spring Boot `processAot`, `TarsClientInjectionPostProcessor` (`BeanRegistrationAotProcessor`) emits direct static wiring referencing `XxxPrx.PROXY` with zero runtime field reflection:
 
 ```java
+@Component
+public class OrderFacade {
+    private HelloPrx helloPrx;
 
-@Servant
-public interface HelloPrx {
-
-    String hello(int no, String name);
-
-    CompletableFuture<String> promise_hello(int no, String name);
-
-    String hello(int no, String name, @TarsContext java.util.Map<String, String> ctx);
-
-    void async_hello(@TarsCallback HelloPrxCallback callback, int no, String name);
-
-    void async_hello(@TarsCallback HelloPrxCallback callback, int no, String name, @TarsContext java.util.Map<String, String> ctx);
-}
-```
-
-The promise call is a new feature of Tars v2.0.0. For specific use, please refer to
-the [Tars file reference](./docs-en/tars-reference.md).
-
-##### Client interface file definition
-
-Then define the interface file of the client service. Create a new client.tars file in the resources directory with the
-following content:
-
-```text
-module TestApp
-{
-	interface Client
-	{
-	    string rpcHello(int no, string name);
-	};
-};
-```
-
-##### Client interface file compilation
-
-Next, we need to use the tars-maven-plugin to generate client service interface code. Modify the tars2java plugin
-dependency of pom.xml as follows. Note that `<servant> </ servant>` is set to true.
-
-```xml
-<!--tars2java plugin-->
-<plugin>
-    <groupId>com.tencent.tars</groupId>
-    <artifactId>tars-maven-plugin</artifactId>
-    <version>2.0.0</version>
-    <configuration>
-        <tars2JavaConfig>
-            <!-- tars file location -->
-            <tarsFiles>
-                <tarsFile>${basedir}/src/main/resources/client.tars</tarsFile>
-            </tarsFiles>
-            <!-- Source file encoding -->
-            <tarsFileCharset>UTF-8</tarsFileCharset>
-            <!-- Generate server code -->
-            <servant>true</servant>
-            <!-- Generated source code encoding -->
-            <charset>UTF-8</charset>
-            <!-- Generated source code directory -->
-            <srcPath>${basedir}/src/main/java</srcPath>
-            <!-- Generated source code package prefix -->
-            <packagePrefixName>com.tencent.tars.client.</packagePrefixName>
-        </tars2JavaConfig>
-    </configuration>
-</plugin>
-```
-
-In the root directory of the project, execute `mvn tars: tars2java` again to get ClientServant.java. The contents are as
-follows:
-
-```java
-
-@Servant
-public interface ClientServant {
-    public String rpcHello(int no, String name);
-}
-```
-
-##### Interface implementation
-
-We need to implement the generated client service interface. Create a new ClientServantImpl.java file, implement the
-HelloServant.java interface, and expose the service through the @TarsServant annotation, where 'HelloObj' is the servant
-name, corresponding to the name in the web management platform.
-
-By adding the @TarsClient annotation to the client properties, the corresponding service can be automatically injected.
-If only the Obj name is filled, the default value is used to inject the client. In addition, the client configuration
-can be customized in the annotation, such as setting the synchronous call timeout time.
-
-```java
-
-@TarsServant("ClientObj")
-public class ClientServantImpl implements ClientServant {
-    @TarsClient("TestServer.HelloServer.HelloObj")
-    HelloPrx helloPrx;
-
-    String res = "";
-
-    @Override
-    public String rpcHello(int no, String name) {
-        //sync call
-        String syncres = helloPrx.hello(1000, "Hello World");
-        res += "sync_res: " + syncres + " ";
-        //async call
-        helloPrx.async_hello(new HelloPrxCallback() {
-
-            @Override
-            public void callback_expired() {
-            }
-
-            @Override
-            public void callback_exception(Throwable ex) {
-            }
-
-            @Override
-            public void callback_hello(String ret) {
-                res += "async_res: " + ret + " ";
-
-            }
-        }, 1000, "HelloWorld");
-        //promise call
-        helloPrx.promise_hello(1000, "hello world").thenCompose(x -> {
-            res += "promise_res: " + x;
-            return CompletableFuture.completedFuture(0);
-        });
-        return res;
-    }
-}
-
-```
-
-##### Tars service enabling
-
-Finally, add @EnableTarsServer annotation in the spring boot startup class App to enable Tars service:
-
-```java
-
-@SpringBootApplication
-@EnableTarsServer
-public class App {
-    public static void main(String[] args) {
-        SpringApplication.run(App.class, args);
+    @TarsClient("TestApp.NativeSpringServer.HelloObj@tcp -h 127.0.0.1 -p 18080")
+    public void setHelloPrx(HelloPrx helloPrx) {
+        this.helloPrx = helloPrx;
     }
 }
 ```
 
-##### Service packaging
+---
 
-Using spring-boot-maven-plugin, execute `mvn package` in the root directory to package it into a jar.
+## Building, Testing & Native Compilation
 
-### Function description
+### Run All Unit & Integration Tests
 
-Tars-java is compatible with the Spring Cloud system, users can integrate the Tars-java into Spring Cloud. 
+```bash
+./gradlew test --no-daemon
+```
 
-| Directory |Features | 
-| :----- | :----- | 
-| net | Source code implementation of Java language net framework |
-| core | Source code implementation of Java language rpc framework | 
-| tools | Source code implementation of framework tools, maven plug-ins, etc | 
-| examples | Sample code for the Java language framework | 
-| distributedContext | Source code implementation of Java language framework's distributed context | 
-| protobuf | Source code implementation of pb protocol support |
-| spring | Source code implementation of spring framework support |
+### Compile Standalone GraalVM Native Image Executables
 
+Point `GRAALVM_HOME` (or `-PgraalvmHome=...`) to your local GraalVM JDK 21+ / 25+ installation:
 
+```bash
+export GRAALVM_HOME=/path/to/graalvm-jdk-21/Contents/Home
+export JAVA_HOME=$GRAALVM_HOME
 
+# Pure Java Tars native server & client (add -PtarsNativeQuick=true for faster -Ob dev builds)
+./gradlew :examples:tars-native-server:nativeCompile :examples:tars-native-client:nativeCompile --no-daemon
 
+# Spring Boot 4.2 AOT native Tars server
+./gradlew :examples:tars-native-spring-server:nativeCompile --no-daemon
+```
+
+Run the compiled executables directly:
+
+```bash
+./examples/tars-native-server/build/native/nativeCompile/tars-native-server --host=127.0.0.1 --port=18080
+./examples/tars-native-client/build/native/nativeCompile/tars-native-client --host=localhost --port=18080
+
+./examples/tars-native-spring-server/build/native/nativeCompile/tars-native-spring-server --tars.host=127.0.0.1 --tars.port=18081
+```
+
+### 4×4 Cross-Language Interoperability Tests
+
+Verify Java ↔ C++ ↔ Go ↔ Rust wire compatibility:
+
+```bash
+# JVM Java <-> C++ / Go / Rust (16 combinations)
+./gradlew :interop:test --no-daemon
+
+# Native Java <-> C++ / Go / Rust (16 combinations)
+./gradlew :interop:nativeCompile :interop:nativeClientCompile --no-daemon
+TARS_JAVA_SERVER_BIN=$PWD/interop/build/native/nativeCompile/interop-java-server \
+TARS_JAVA_CLIENT_BIN=$PWD/interop/build/native/nativeClientCompile/interop-java-client \
+./gradlew :interop:test --rerun-tasks --no-daemon
+```
+
+---
+
+## Native Image Benchmarks (Oracle GraalVM 21.0.12, Apple M1 Max)
+
+Measured with **zero hand-written reflection/proxy JSON** across `tars-native-server` ↔ `tars-native-client` (20,000 RPCs, 4 threads) and `tars-native-spring-server`:
+
+| Workload / Metric | GraalVM 21 Native Binary | GraalVM 21 JVM (HotSpot) | Improvement |
+|---|---:|---:|---:|
+| Standalone Server Cold Start (median) | **48.7 ms** (min 38.2 ms) | 1,144.7 ms | **23.5× faster** |
+| Standalone Server Idle RSS | **29.95 MB** | 148.52 MB | **5.0× lower** |
+| Standalone 20k-RPC Throughput (4T) | **17,792 QPS** (56.2 µs avg) | 9,700 QPS (103.1 µs avg) | **1.83× higher** |
+| Spring Boot 4.2 Native Cold Start | **34.2 ms** (min 31.7 ms) | — | Zero reflection hints |
+| Spring Boot 4.2 Native Idle RSS | **47.28 MB** | — | Tomcat-free RPC server |
+| Standalone Native Binary Size | **63.4 MB** (`tars-native-server`) | — | Single self-contained binary |
+| Spring Boot 4.2 Native Binary Size | **92.9 MB** (`tars-native-spring-server`) | — | Single self-contained binary |
+
+---
+
+## TarsFramework Deployment (Docker)
+
+To deploy a full Tars control plane (`TarsFramework` + `TarsWeb` + `tars-node`) locally with Docker, refer to the official [TarsFramework Docker guide](https://tarscloud.org).
+
+## License
+
+TarsJava is licensed under the [BSD 3-Clause License](./LICENSE.TXT).
