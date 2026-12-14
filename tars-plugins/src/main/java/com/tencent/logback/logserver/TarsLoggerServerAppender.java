@@ -160,7 +160,7 @@ public class TarsLoggerServerAppender<E> extends TarsLoggerServerAppenderConfig<
         protected LogPrx initialize() {
             try {
                 CommunicatorConfig communicatorConfig = new CommunicatorConfig();
-                return CommunicatorFactory.getInstance().getCommunicator(communicatorConfig).stringToProxy(LogPrx.class, logserverObjname);
+                return CommunicatorFactory.getInstance().getCommunicator(communicatorConfig).stringToProxy(LogPrx.PROXY, logserverObjname);
             } catch (Exception e) {
                 e.printStackTrace();
                 addError("error creating producer", e);

@@ -1,0 +1,7 @@
+module Client
+{
+    interface Hello
+    {
+        string hello(int no, string name);
+    };
+};

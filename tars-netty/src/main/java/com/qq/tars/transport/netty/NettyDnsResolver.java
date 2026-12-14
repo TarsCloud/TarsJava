@@ -18,6 +18,7 @@ package com.qq.tars.transport.netty;
 import com.qq.tars.rpc.netty.NettyNativeTransportSelector;
 import com.qq.tars.transport.CachingDnsResolver;
 import com.qq.tars.transport.DnsResolver;
+import io.netty.channel.ChannelFactory;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.epoll.EpollDatagramChannel;
@@ -77,7 +78,7 @@ public class NettyDnsResolver implements DnsResolver, AutoCloseable {
     private static DnsNameResolver createNettyResolver(EventLoop eventLoop, long queryTimeoutMs) {
         try {
             return new DnsNameResolverBuilder(eventLoop)
-                    .channelType(selectDatagramChannelClass())
+                    .channelFactory(selectDatagramChannelFactory())
                     .hostsFileEntriesResolver(HostsFileEntriesResolver.DEFAULT)
                     .queryTimeoutMillis(queryTimeoutMs)
                     .build();
@@ -87,15 +88,15 @@ public class NettyDnsResolver implements DnsResolver, AutoCloseable {
         }
     }
 
-    private static Class<? extends DatagramChannel> selectDatagramChannelClass() {
+    private static ChannelFactory<? extends DatagramChannel> selectDatagramChannelFactory() {
         NettyNativeTransportSelector.Transport transport = NettyNativeTransportSelector.current();
         switch (transport) {
             case EPOLL:
-                return EpollDatagramChannel.class;
+                return EpollDatagramChannel::new;
             case KQUEUE:
-                return KQueueDatagramChannel.class;
+                return KQueueDatagramChannel::new;
             default:
-                return NioDatagramChannel.class;
+                return NioDatagramChannel::new;
         }
     }
 

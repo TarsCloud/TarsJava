@@ -25,13 +25,9 @@ import com.qq.tars.common.support.Holder;
 import com.qq.tars.common.util.DyeingKeyCache;
 import com.qq.tars.common.util.DyeingSwitch;
 import com.qq.tars.context.TarsContext;
-import com.qq.tars.protocol.annotation.Servant;
-import com.qq.tars.protocol.tars.annotation.TarsCallback;
-import com.qq.tars.protocol.tars.annotation.TarsHolder;
-import com.qq.tars.protocol.tars.annotation.TarsMethodParameter;
-import com.qq.tars.protocol.tars.annotation.TarsRouteKey;
-import com.qq.tars.protocol.tars.annotation.TarsStruct;
-import com.qq.tars.protocol.tars.annotation.TarsStructProperty;
+import com.qq.tars.protocol.tars.TarsInputStream;
+import com.qq.tars.protocol.tars.TarsOutputStream;
+import com.qq.tars.protocol.tars.TarsStructBase;
 import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.exc.ServerException;
 import com.qq.tars.rpc.exc.ServerNoFuncException;
@@ -39,8 +35,14 @@ import com.qq.tars.rpc.exc.ServerNoServantException;
 import com.qq.tars.rpc.exc.TimeoutException;
 import com.qq.tars.rpc.netty.NettyTransporterFactory;
 import com.qq.tars.rpc.netty.NettyTransporterServer;
+import com.qq.tars.rpc.protocol.tars.AbstractTarsProxy;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsDispatchableServant;
+import com.qq.tars.rpc.protocol.tars.TarsProxyDescriptor;
+import com.qq.tars.rpc.protocol.tars.TarsProxyInvoker;
+import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
+import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.rpc.protocol.tars.support.TarsAbstractCallback;
 import com.qq.tars.server.apps.BaseAppContext;
 import com.qq.tars.server.config.ConfigurationManager;
@@ -49,12 +51,15 @@ import com.qq.tars.server.config.ServerConfig;
 import com.qq.tars.server.core.AppContextManager;
 import com.qq.tars.server.core.ServantHomeSkeleton;
 import com.qq.tars.server.core.TarsServantProcessor;
+import com.qq.tars.support.admin.AdminFPrx;
 import com.qq.tars.support.admin.AdminFServant;
 import com.qq.tars.support.admin.CustomCommandHelper;
 import com.qq.tars.support.admin.impl.AdminFServantImpl;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+
+import java.nio.charset.Charset;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -87,78 +92,352 @@ public class TarsRpcIntegrationTest {
     private static final String ECHO_OBJ = "TestApp.RpcIntegrationServer.EchoObj";
     private static final String ADMIN_OBJ = "AdminObj";
 
-    @TarsStruct
-    public static class Greeting {
-        @TarsStructProperty(order = 0, isRequire = true)
+    public static class Greeting extends TarsStructBase {
         public int seq = 0;
-
-        @TarsStructProperty(order = 1, isRequire = false)
         public String text = "default-greeting";
+
+        @Override
+        public TarsStructBase newInit() {
+            return new Greeting();
+        }
+
+        @Override
+        public void writeTo(TarsOutputStream os) {
+            os.write(this.seq, 0);
+            if (this.text != null) {
+                os.write(this.text, 1);
+            }
+        }
+
+        @Override
+        public void readFrom(TarsInputStream is) {
+            this.seq = is.read(this.seq, 0, true);
+            this.text = is.read(this.text, 1, false);
+        }
     }
 
-    @Servant
-    public interface EchoServant {
-        String echo(@TarsMethodParameter(name = "msg") String msg);
+    public interface EchoServant extends TarsDispatchableServant {
+        String echo(String msg);
 
-        int addWithOut(
-                @TarsMethodParameter(name = "a") int a,
-                @TarsMethodParameter(name = "b") int b,
-                @TarsHolder(name = "sum") Holder<Integer> sum,
-                @TarsHolder(name = "greeting") Holder<Greeting> greeting);
+        int addWithOut(int a, int b, Holder<Integer> sum, Holder<Greeting> greeting);
 
-        String echoContext(@TarsMethodParameter(name = "key") String key);
+        String echoContext(String key);
 
-        String slowCall(@TarsMethodParameter(name = "sleepMs") int sleepMs);
+        String slowCall(int sleepMs);
 
-        String failCall(@TarsMethodParameter(name = "reason") String reason);
+        String failCall(String reason);
 
-        void notifyOneway(@TarsMethodParameter(name = "delta") int delta);
+        void notifyOneway(int delta);
 
         int getOnewayTotal();
 
-        String dyeingCheck(@TarsRouteKey @TarsMethodParameter(name = "routeKey") String routeKey);
+        String dyeingCheck(String routeKey);
+
+        @Override
+        default TarsServantDispatcher<EchoServant> _tarsDispatcher() {
+            return new EchoServantDispatcher(this);
+        }
+
+        @Override
+        default TarsServantDispatcher<EchoServant> _tarsDispatcher(Object target) {
+            return new EchoServantDispatcher((EchoServant) target);
+        }
     }
 
-    @Servant
+    public static final class EchoServantDispatcher implements TarsServantDispatcher<EchoServant> {
+        private static final Greeting CACHE_GREETING = new Greeting();
+        private final EchoServant impl;
+
+        public EchoServantDispatcher(EchoServant impl) {
+            this.impl = impl;
+        }
+
+        @Override
+        public Class<EchoServant> apiClass() {
+            return EchoServant.class;
+        }
+
+        @Override
+        public EchoServant servantImpl() {
+            return impl;
+        }
+
+        @Override
+        public TarsBodyWriter dispatch(TarsServantRequest req, TarsInputStream is,
+                                       TarsServantResponse resp, Charset charset) {
+            switch (req.getFunctionName()) {
+                case "echo": {
+                    String msg = is.readString(1, false);
+                    final String ret = impl.echo(msg);
+                    return os -> {
+                        if (ret != null) {
+                            os.write(ret, 0);
+                        }
+                    };
+                }
+                case "addWithOut": {
+                    int a = is.read(0, 1, false);
+                    int b = is.read(0, 2, false);
+                    final Holder<Integer> sum = new Holder<>(is.read(0, 3, false));
+                    final Holder<Greeting> greeting = new Holder<>((Greeting) is.read(CACHE_GREETING, 4, false));
+                    final int ret = impl.addWithOut(a, b, sum, greeting);
+                    return os -> {
+                        os.write(ret, 0);
+                        if (sum.value != null) {
+                            os.write(sum.value.intValue(), 3);
+                        }
+                        if (greeting.value != null) {
+                            os.write(greeting.value, 4);
+                        }
+                    };
+                }
+                case "echoContext": {
+                    String key = is.readString(1, false);
+                    final String ret = impl.echoContext(key);
+                    return os -> {
+                        if (ret != null) {
+                            os.write(ret, 0);
+                        }
+                    };
+                }
+                case "slowCall": {
+                    int sleepMs = is.read(0, 1, false);
+                    final String ret = impl.slowCall(sleepMs);
+                    return os -> {
+                        if (ret != null) {
+                            os.write(ret, 0);
+                        }
+                    };
+                }
+                case "failCall": {
+                    String reason = is.readString(1, false);
+                    final String ret = impl.failCall(reason);
+                    return os -> {
+                        if (ret != null) {
+                            os.write(ret, 0);
+                        }
+                    };
+                }
+                case "notifyOneway": {
+                    int delta = is.read(0, 1, false);
+                    impl.notifyOneway(delta);
+                    return null;
+                }
+                case "getOnewayTotal": {
+                    final int ret = impl.getOnewayTotal();
+                    return os -> os.write(ret, 0);
+                }
+                case "dyeingCheck": {
+                    String routeKey = is.readString(1, false);
+                    req.notifyRouteKey(routeKey);
+                    final String ret = impl.dyeingCheck(routeKey);
+                    return os -> {
+                        if (ret != null) {
+                            os.write(ret, 0);
+                        }
+                    };
+                }
+                default:
+                    return TarsServantDispatcher.NO_FUNC;
+            }
+        }
+    }
+
     public interface EchoPrx {
-        String echo(@TarsMethodParameter(name = "msg") String msg);
+        TarsProxyDescriptor<EchoPrx> PROXY = TarsProxyDescriptor.of(EchoPrx.class, EchoPrxProxy::new);
 
-        void async_echo(@TarsCallback EchoPrxCallback callback, @TarsMethodParameter(name = "msg") String msg);
+        String echo(String msg);
 
-        CompletableFuture<String> promise_echo(@TarsMethodParameter(name = "msg") String msg);
+        void async_echo(EchoPrxCallback callback, String msg);
 
-        int addWithOut(
-                @TarsMethodParameter(name = "a") int a,
-                @TarsMethodParameter(name = "b") int b,
-                @TarsHolder(name = "sum") Holder<Integer> sum,
-                @TarsHolder(name = "greeting") Holder<Greeting> greeting);
+        CompletableFuture<String> promise_echo(String msg);
 
-        void async_addWithOut(
-                @TarsCallback EchoPrxCallback callback,
-                @TarsMethodParameter(name = "a") int a,
-                @TarsMethodParameter(name = "b") int b);
+        int addWithOut(int a, int b, Holder<Integer> sum, Holder<Greeting> greeting);
 
-        String echoContext(@TarsMethodParameter(name = "key") String key, @com.qq.tars.protocol.tars.annotation.TarsContext Map<String, String> ctx);
+        void async_addWithOut(EchoPrxCallback callback, int a, int b);
 
-        String slowCall(@TarsMethodParameter(name = "sleepMs") int sleepMs);
+        String echoContext(String key, Map<String, String> ctx);
 
-        void async_slowCall(@TarsCallback EchoPrxCallback callback, @TarsMethodParameter(name = "sleepMs") int sleepMs);
+        String slowCall(int sleepMs);
 
-        CompletableFuture<String> promise_slowCall(@TarsMethodParameter(name = "sleepMs") int sleepMs);
+        void async_slowCall(EchoPrxCallback callback, int sleepMs);
 
-        String failCall(@TarsMethodParameter(name = "reason") String reason);
+        CompletableFuture<String> promise_slowCall(int sleepMs);
 
-        void async_failCall(@TarsCallback EchoPrxCallback callback, @TarsMethodParameter(name = "reason") String reason);
+        String failCall(String reason);
 
-        CompletableFuture<String> promise_failCall(@TarsMethodParameter(name = "reason") String reason);
+        void async_failCall(EchoPrxCallback callback, String reason);
 
-        void async_notifyOneway(@TarsCallback EchoPrxCallback callback, @TarsMethodParameter(name = "delta") int delta);
+        CompletableFuture<String> promise_failCall(String reason);
+
+        void async_notifyOneway(EchoPrxCallback callback, int delta);
 
         int getOnewayTotal();
 
-        String dyeingCheck(@TarsRouteKey @TarsMethodParameter(name = "routeKey") String routeKey);
+        String dyeingCheck(String routeKey);
 
-        String nonExistentMethod(@TarsMethodParameter(name = "arg") String arg);
+        String nonExistentMethod(String arg);
+    }
+
+    public static final class EchoPrxProxy extends AbstractTarsProxy implements EchoPrx {
+        private static final Greeting CACHE_GREETING = new Greeting();
+
+        public EchoPrxProxy(TarsProxyInvoker invoker) {
+            super(invoker);
+        }
+
+        @Override
+        public String echo(String msg) {
+            return invoker.invokeSync("echo",
+                    os -> { if (msg != null) os.write(msg, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public void async_echo(EchoPrxCallback callback, String msg) {
+            invoker.invokeAsync("echo",
+                    os -> { if (msg != null) os.write(msg, 1); },
+                    callback,
+                    callback == null ? null : is -> callback.callback_echo(is.readString(0, false)),
+                    null);
+        }
+
+        @Override
+        public CompletableFuture<String> promise_echo(String msg) {
+            return invoker.invokePromise("echo",
+                    os -> { if (msg != null) os.write(msg, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public int addWithOut(int a, int b, Holder<Integer> sum, Holder<Greeting> greeting) {
+            Integer ret = invoker.invokeSync("addWithOut",
+                    os -> {
+                        os.write(a, 1);
+                        os.write(b, 2);
+                        if (sum != null && sum.value != null) os.write(sum.value.intValue(), 3);
+                        if (greeting != null && greeting.value != null) os.write(greeting.value, 4);
+                    },
+                    is -> {
+                        int r = is.read(0, 0, false);
+                        if (sum != null) sum.value = is.read(0, 3, false);
+                        if (greeting != null) greeting.value = (Greeting) is.read(CACHE_GREETING, 4, false);
+                        return r;
+                    },
+                    null);
+            return ret != null ? ret : 0;
+        }
+
+        @Override
+        public void async_addWithOut(EchoPrxCallback callback, int a, int b) {
+            invoker.invokeAsync("addWithOut",
+                    os -> {
+                        os.write(a, 1);
+                        os.write(b, 2);
+                    },
+                    callback,
+                    callback == null ? null : is -> {
+                        int r = is.read(0, 0, false);
+                        int s = is.read(0, 3, false);
+                        Greeting g = (Greeting) is.read(CACHE_GREETING, 4, false);
+                        callback.callback_addWithOut(r, s, g);
+                    },
+                    null);
+        }
+
+        @Override
+        public String echoContext(String key, Map<String, String> ctx) {
+            return invoker.invokeSync("echoContext",
+                    os -> { if (key != null) os.write(key, 1); },
+                    is -> is.readString(0, false),
+                    ctx);
+        }
+
+        @Override
+        public String slowCall(int sleepMs) {
+            return invoker.invokeSync("slowCall",
+                    os -> os.write(sleepMs, 1),
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public void async_slowCall(EchoPrxCallback callback, int sleepMs) {
+            invoker.invokeAsync("slowCall",
+                    os -> os.write(sleepMs, 1),
+                    callback,
+                    callback == null ? null : is -> callback.callback_slowCall(is.readString(0, false)),
+                    null);
+        }
+
+        @Override
+        public CompletableFuture<String> promise_slowCall(int sleepMs) {
+            return invoker.invokePromise("slowCall",
+                    os -> os.write(sleepMs, 1),
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public String failCall(String reason) {
+            return invoker.invokeSync("failCall",
+                    os -> { if (reason != null) os.write(reason, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public void async_failCall(EchoPrxCallback callback, String reason) {
+            invoker.invokeAsync("failCall",
+                    os -> { if (reason != null) os.write(reason, 1); },
+                    callback,
+                    callback == null ? null : is -> callback.callback_failCall(is.readString(0, false)),
+                    null);
+        }
+
+        @Override
+        public CompletableFuture<String> promise_failCall(String reason) {
+            return invoker.invokePromise("failCall",
+                    os -> { if (reason != null) os.write(reason, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public void async_notifyOneway(EchoPrxCallback callback, int delta) {
+            invoker.invokeAsync("notifyOneway",
+                    os -> os.write(delta, 1),
+                    callback,
+                    callback == null ? null : is -> callback.callback_notifyOneway(),
+                    null);
+        }
+
+        @Override
+        public int getOnewayTotal() {
+            Integer ret = invoker.invokeSync("getOnewayTotal",
+                    null,
+                    is -> is.read(0, 0, false),
+                    null);
+            return ret != null ? ret : 0;
+        }
+
+        @Override
+        public String dyeingCheck(String routeKey) {
+            return invoker.invokeSync("dyeingCheck",
+                    os -> { if (routeKey != null) os.write(routeKey, 1); },
+                    is -> is.readString(0, false),
+                    withRouteKey(null, routeKey));
+        }
+
+        @Override
+        public String nonExistentMethod(String arg) {
+            return invoker.invokeSync("nonExistentMethod",
+                    os -> { if (arg != null) os.write(arg, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
     }
 
     public abstract static class EchoPrxCallback extends TarsAbstractCallback {
@@ -186,11 +465,6 @@ public class TarsRpcIntegrationTest {
         }
     }
 
-    @Servant
-    public interface AdminFPrx {
-        String notify(@TarsMethodParameter(name = "command") String command);
-    }
-
     private NettyTransporterServer server;
     private int port;
     private final AtomicInteger onewayTotal = new AtomicInteger(0);
@@ -200,12 +474,12 @@ public class TarsRpcIntegrationTest {
         return CommunicatorFactory.getInstance().getCommunicator(new CommunicatorConfig());
     }
 
-    private <T> T createProxy(Class<T> clazz, String objAtEndpoint, int syncTimeoutMs, int asyncTimeoutMs) {
+    private <T> T createProxy(TarsProxyDescriptor<T> descriptor, String objAtEndpoint, int syncTimeoutMs, int asyncTimeoutMs) {
         ServantProxyConfig cfg = new ServantProxyConfig(objAtEndpoint);
         cfg.setConnections(1);
         cfg.setSyncTimeout(syncTimeoutMs);
         cfg.setAsyncTimeout(asyncTimeoutMs);
-        T prx = newCommunicator().stringToProxy(clazz, cfg);
+        T prx = newCommunicator().stringToProxy(descriptor, cfg);
         createdProxies.add((ServantProxy) prx);
         return prx;
     }
@@ -272,9 +546,6 @@ public class TarsRpcIntegrationTest {
             }
         };
 
-        AnalystManager.getInstance().registry("", EchoServant.class, ECHO_OBJ);
-        AnalystManager.getInstance().registry("", AdminFServant.class, ADMIN_OBJ);
-
         Endpoint endpoint = new Endpoint("tcp", "127.0.0.1", 0, 60000, 0, 0, null);
         ServerConfig serverConfig = new ServerConfig();
         serverConfig.setApplication("TestApp");
@@ -326,7 +597,7 @@ public class TarsRpcIntegrationTest {
 
     @Test
     public void testSyncRpcPingHoldersContextAndConcurrency() throws Exception {
-        EchoPrx prx = createProxy(EchoPrx.class, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
+        EchoPrx prx = createProxy(EchoPrx.PROXY, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
 
         // tars_ping health check
         ((ServantProxy) prx).tars_ping();
@@ -375,7 +646,7 @@ public class TarsRpcIntegrationTest {
 
     @Test
     public void testAsyncCallbackOnewayAndPromiseBatch() throws Exception {
-        EchoPrx prx = createProxy(EchoPrx.class, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
+        EchoPrx prx = createProxy(EchoPrx.PROXY, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
 
         // 1. async_* with callback (return value)
         CountDownLatch echoLatch = new CountDownLatch(1);
@@ -437,7 +708,7 @@ public class TarsRpcIntegrationTest {
 
     @Test
     public void testSyncAsyncAndPromiseTimeouts() throws Exception {
-        EchoPrx prx = createProxy(EchoPrx.class, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 200", 150, 150);
+        EchoPrx prx = createProxy(EchoPrx.PROXY, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 200", 150, 150);
 
         // Sync timeout
         try {
@@ -469,7 +740,7 @@ public class TarsRpcIntegrationTest {
 
     @Test
     public void testServerErrorCodesAndExceptionPropagation() throws Exception {
-        EchoPrx prx = createProxy(EchoPrx.class, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
+        EchoPrx prx = createProxy(EchoPrx.PROXY, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
 
         // 1. Missing method -> ServerNoFuncException (-3)
         try {
@@ -480,7 +751,7 @@ public class TarsRpcIntegrationTest {
         }
 
         // 2. Missing servant -> ServerNoServantException (-4)
-        EchoPrx missingServantPrx = createProxy(EchoPrx.class,
+        EchoPrx missingServantPrx = createProxy(EchoPrx.PROXY,
                 "TestApp.RpcIntegrationServer.MissingObj@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
         try {
             missingServantPrx.echo("hi");
@@ -523,7 +794,7 @@ public class TarsRpcIntegrationTest {
 
     @Test
     public void testActiveAndPassiveDyeing() {
-        EchoPrx prx = createProxy(EchoPrx.class, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
+        EchoPrx prx = createProxy(EchoPrx.PROXY, ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
 
         // Baseline: not dyed
         assertEquals("false||", prx.dyeingCheck("user-0"));
@@ -549,7 +820,7 @@ public class TarsRpcIntegrationTest {
 
     @Test
     public void testAdminCommandsAndCustomCommand() throws Exception {
-        AdminFPrx admin = createProxy(AdminFPrx.class, ADMIN_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
+        AdminFPrx admin = createProxy(AdminFPrx.PROXY, ADMIN_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000", 5000, 5000);
 
         String connRsp = admin.notify("tars.connection");
         assertTrue("expected Admin adapter connection info, got: " + connRsp, connRsp.contains("AdminAdapter"));
@@ -596,7 +867,7 @@ public class TarsRpcIntegrationTest {
         int port2 = server2.getLocalAddress().getPort();
         try {
             String multiObj = ECHO_OBJ + "@tcp -h 127.0.0.1 -p " + port + " -t 5000 : tcp -h 127.0.0.1 -p " + port2 + " -t 5000";
-            EchoPrx prx = createProxy(EchoPrx.class, multiObj, 5000, 5000);
+            EchoPrx prx = createProxy(EchoPrx.PROXY, multiObj, 5000, 5000);
             int totalCalls = 20;
             for (int i = 0; i < totalCalls; i++) {
                 assertEquals("echo:lb-" + i, prx.echo("lb-" + i));

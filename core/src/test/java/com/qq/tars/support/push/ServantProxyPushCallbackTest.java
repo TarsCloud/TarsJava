@@ -22,10 +22,17 @@ import com.qq.tars.client.ServantProxy;
 import com.qq.tars.client.ServantProxyConfig;
 import com.qq.tars.client.push.PushCallback;
 import com.qq.tars.common.support.Endpoint;
-import com.qq.tars.protocol.annotation.Servant;
+import com.qq.tars.protocol.tars.TarsInputStream;
 import com.qq.tars.rpc.netty.NettyTransporterFactory;
 import com.qq.tars.rpc.netty.NettyTransporterServer;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
+import com.qq.tars.rpc.protocol.tars.AbstractTarsProxy;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsDispatchableServant;
+import com.qq.tars.rpc.protocol.tars.TarsProxyDescriptor;
+import com.qq.tars.rpc.protocol.tars.TarsProxyInvoker;
+import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;
+import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
+import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.server.apps.BaseAppContext;
 import com.qq.tars.server.config.ConfigurationManager;
 import com.qq.tars.server.config.ServantAdapterConfig;
@@ -36,6 +43,7 @@ import com.qq.tars.server.core.TarsServantProcessor;
 import io.netty.channel.Channel;
 import org.junit.Test;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -50,14 +58,54 @@ import static org.junit.Assert.*;
  */
 public class ServantProxyPushCallbackTest {
 
-    @Servant
-    public interface SubscribeServant {
+    public interface SubscribeServant extends TarsDispatchableServant {
+        String subscribe(String topic);
+
+        @Override
+        default TarsServantDispatcher<SubscribeServant> _tarsDispatcher() {
+            return new TarsServantDispatcher<SubscribeServant>() {
+                @Override
+                public Class<SubscribeServant> apiClass() {
+                    return SubscribeServant.class;
+                }
+
+                @Override
+                public SubscribeServant servantImpl() {
+                    return SubscribeServant.this;
+                }
+
+                @Override
+                public TarsBodyWriter dispatch(TarsServantRequest req, TarsInputStream is,
+                                               TarsServantResponse resp, Charset charset) {
+                    if (!"subscribe".equals(req.getFunctionName())) {
+                        return TarsServantDispatcher.NO_FUNC;
+                    }
+                    String topic = is.readString(1, false);
+                    final String ret = SubscribeServant.this.subscribe(topic);
+                    return os -> { if (ret != null) os.write(ret, 0); };
+                }
+            };
+        }
+    }
+
+    public interface SubscribePrx {
+        TarsProxyDescriptor<SubscribePrx> PROXY = TarsProxyDescriptor.of(SubscribePrx.class, SubscribePrxProxy::new);
+
         String subscribe(String topic);
     }
 
-    @Servant
-    public interface SubscribePrx {
-        String subscribe(String topic);
+    public static final class SubscribePrxProxy extends AbstractTarsProxy implements SubscribePrx {
+        public SubscribePrxProxy(TarsProxyInvoker invoker) {
+            super(invoker);
+        }
+
+        @Override
+        public String subscribe(String topic) {
+            return invoker.invokeSync("subscribe",
+                    os -> { if (topic != null) os.write(topic, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
     }
 
     @Test
@@ -70,8 +118,6 @@ public class ServantProxyPushCallbackTest {
             capturedClientChannel.set(ch);
             return "subscribed:" + topic;
         };
-
-        AnalystManager.getInstance().registry("", SubscribeServant.class, objName);
 
         Endpoint endpoint = new Endpoint("tcp", "127.0.0.1", 0, 60000, 0, 0, null);
         ServerConfig serverConfig = new ServerConfig();
@@ -98,7 +144,7 @@ public class ServantProxyPushCallbackTest {
         Communicator communicator = CommunicatorFactory.getInstance().getCommunicator(new CommunicatorConfig());
         ServantProxyConfig proxyConfig = new ServantProxyConfig(objName + "@tcp -h 127.0.0.1 -p " + port + " -t 60000");
         proxyConfig.setConnections(1);
-        SubscribePrx prx = communicator.stringToProxy(SubscribePrx.class, proxyConfig);
+        SubscribePrx prx = communicator.stringToProxy(SubscribePrx.PROXY, proxyConfig);
 
         try {
             BlockingQueue<String> pushedMessages = new LinkedBlockingQueue<>();

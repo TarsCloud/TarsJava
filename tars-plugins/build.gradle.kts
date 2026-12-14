@@ -9,6 +9,7 @@ dependencies {
 
     compileOnly(libs.logback.classic)
 
+    testImplementation(libs.logback.classic)
     testImplementation(libs.junit)
     testImplementation(libs.hamcrest.all)
 }

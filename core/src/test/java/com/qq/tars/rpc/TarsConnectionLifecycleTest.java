@@ -23,18 +23,20 @@ import com.qq.tars.client.ServantProxyConfig;
 import com.qq.tars.client.push.PushCallback;
 import com.qq.tars.common.support.Endpoint;
 import com.qq.tars.common.support.Holder;
-import com.qq.tars.protocol.annotation.Servant;
 import com.qq.tars.protocol.tars.TarsInputStream;
-import com.qq.tars.protocol.tars.annotation.TarsCallback;
-import com.qq.tars.protocol.tars.annotation.TarsHolder;
-import com.qq.tars.protocol.tars.annotation.TarsMethodParameter;
 import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.netty.NettyServerChannel;
 import com.qq.tars.rpc.netty.NettyTransporterFactory;
 import com.qq.tars.rpc.netty.NettyTransporterServer;
 import com.qq.tars.rpc.netty.TarsEncoder;
+import com.qq.tars.rpc.protocol.tars.AbstractTarsProxy;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsDispatchableServant;
+import com.qq.tars.rpc.protocol.tars.TarsProxyDescriptor;
+import com.qq.tars.rpc.protocol.tars.TarsProxyInvoker;
+import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
+import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.rpc.protocol.tars.support.TarsAbstractCallback;
 import com.qq.tars.rpc.protocol.tup.UniAttribute;
 import com.qq.tars.server.apps.BaseAppContext;
@@ -60,6 +62,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -86,30 +89,171 @@ public class TarsConnectionLifecycleTest {
 
     private static final String OBJ_NAME = "TestApp.LifecycleServer.LifeObj";
 
-    @Servant
-    public interface LifeServant {
-        String echo(@TarsMethodParameter(name = "msg") String msg);
+    public interface LifeServant extends TarsDispatchableServant {
+        String echo(String msg);
 
-        String slow(@TarsMethodParameter(name = "sleepMs") int sleepMs);
+        String slow(int sleepMs);
 
-        String greetWithOut(
-                @TarsMethodParameter(name = "name") String name,
-                @TarsHolder(name = "outMsg") Holder<String> outMsg);
+        String greetWithOut(String name, Holder<String> outMsg);
 
-        String registerPush(@TarsMethodParameter(name = "tag") String tag);
+        String registerPush(String tag);
+
+        @Override
+        default TarsServantDispatcher<LifeServant> _tarsDispatcher() {
+            return new LifeServantDispatcher(this);
+        }
+
+        @Override
+        default TarsServantDispatcher<LifeServant> _tarsDispatcher(Object target) {
+            return new LifeServantDispatcher((LifeServant) target);
+        }
     }
 
-    @Servant
+    public static final class LifeServantDispatcher implements TarsServantDispatcher<LifeServant> {
+        private final LifeServant impl;
+
+        public LifeServantDispatcher(LifeServant impl) {
+            this.impl = impl;
+        }
+
+        @Override
+        public Class<LifeServant> apiClass() {
+            return LifeServant.class;
+        }
+
+        @Override
+        public LifeServant servantImpl() {
+            return impl;
+        }
+
+        @Override
+        public TarsBodyWriter dispatch(TarsServantRequest req, TarsInputStream is,
+                                       TarsServantResponse resp, Charset charset) {
+            short ver = req.getVersion();
+            if (ver == TarsHelper.VERSION2 || ver == TarsHelper.VERSION3) {
+                if (!"greetWithOut".equals(req.getFunctionName())) {
+                    return TarsServantDispatcher.NO_FUNC;
+                }
+                UniAttribute unaIn = new UniAttribute();
+                unaIn.setEncodeName(charset);
+                byte[] reqData = req.getData() != null ? req.getData() : new byte[0];
+                if (ver == TarsHelper.VERSION3) {
+                    unaIn.useVersion3();
+                    unaIn.decodeVersion3(reqData);
+                } else {
+                    unaIn.setNewDataNull();
+                    unaIn.decodeVersion2(reqData);
+                }
+                String name = unaIn.getByClass("name", "");
+                Holder<String> outMsg = new Holder<>("");
+                String ret = impl.greetWithOut(name, outMsg);
+                UniAttribute unaOut = new UniAttribute();
+                unaOut.setEncodeName(charset);
+                if (ver == TarsHelper.VERSION3) {
+                    unaOut.useVersion3();
+                } else {
+                    unaOut.setNewDataNull();
+                }
+                if (ret != null) {
+                    unaOut.put(TarsHelper.STAMP_STRING, ret);
+                }
+                if (outMsg.value != null) {
+                    unaOut.put("outMsg", outMsg.value);
+                }
+                resp.setData(unaOut.encode());
+                return null;
+            }
+            switch (req.getFunctionName()) {
+                case "echo": {
+                    String msg = is.readString(1, false);
+                    final String ret = impl.echo(msg);
+                    return os -> { if (ret != null) os.write(ret, 0); };
+                }
+                case "slow": {
+                    int sleepMs = is.read(0, 1, false);
+                    final String ret = impl.slow(sleepMs);
+                    return os -> { if (ret != null) os.write(ret, 0); };
+                }
+                case "greetWithOut": {
+                    String name = is.readString(1, false);
+                    final Holder<String> outMsg = new Holder<>(is.readString(2, false));
+                    final String ret = impl.greetWithOut(name, outMsg);
+                    return os -> {
+                        if (ret != null) os.write(ret, 0);
+                        if (outMsg.value != null) os.write(outMsg.value, 2);
+                    };
+                }
+                case "registerPush": {
+                    String tag = is.readString(1, false);
+                    final String ret = impl.registerPush(tag);
+                    return os -> { if (ret != null) os.write(ret, 0); };
+                }
+                default:
+                    return TarsServantDispatcher.NO_FUNC;
+            }
+        }
+    }
+
     public interface LifePrx {
-        String echo(@TarsMethodParameter(name = "msg") String msg);
+        TarsProxyDescriptor<LifePrx> PROXY = TarsProxyDescriptor.of(LifePrx.class, LifePrxProxy::new);
 
-        void async_echo(@TarsCallback LifePrxCallback callback, @TarsMethodParameter(name = "msg") String msg);
+        String echo(String msg);
 
-        String slow(@TarsMethodParameter(name = "sleepMs") int sleepMs);
+        void async_echo(LifePrxCallback callback, String msg);
 
-        void async_slow(@TarsCallback LifePrxCallback callback, @TarsMethodParameter(name = "sleepMs") int sleepMs);
+        String slow(int sleepMs);
 
-        String registerPush(@TarsMethodParameter(name = "tag") String tag);
+        void async_slow(LifePrxCallback callback, int sleepMs);
+
+        String registerPush(String tag);
+    }
+
+    public static final class LifePrxProxy extends AbstractTarsProxy implements LifePrx {
+        public LifePrxProxy(TarsProxyInvoker invoker) {
+            super(invoker);
+        }
+
+        @Override
+        public String echo(String msg) {
+            return invoker.invokeSync("echo",
+                    os -> { if (msg != null) os.write(msg, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public void async_echo(LifePrxCallback callback, String msg) {
+            invoker.invokeAsync("echo",
+                    os -> { if (msg != null) os.write(msg, 1); },
+                    callback,
+                    callback == null ? null : is -> callback.callback_echo(is.readString(0, false)),
+                    null);
+        }
+
+        @Override
+        public String slow(int sleepMs) {
+            return invoker.invokeSync("slow",
+                    os -> os.write(sleepMs, 1),
+                    is -> is.readString(0, false),
+                    null);
+        }
+
+        @Override
+        public void async_slow(LifePrxCallback callback, int sleepMs) {
+            invoker.invokeAsync("slow",
+                    os -> os.write(sleepMs, 1),
+                    callback,
+                    callback == null ? null : is -> callback.callback_slow(is.readString(0, false)),
+                    null);
+        }
+
+        @Override
+        public String registerPush(String tag) {
+            return invoker.invokeSync("registerPush",
+                    os -> { if (tag != null) os.write(tag, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
     }
 
     public abstract static class LifePrxCallback extends TarsAbstractCallback {
@@ -177,7 +321,6 @@ public class TarsConnectionLifecycleTest {
             }
         };
 
-        AnalystManager.getInstance().registry("", LifeServant.class, OBJ_NAME);
         Endpoint endpoint = new Endpoint("tcp", "127.0.0.1", 0, 60000, 0, 0, null);
         ServerConfig serverConfig = new ServerConfig();
         serverConfig.setApplication("TestApp");
@@ -224,7 +367,7 @@ public class TarsConnectionLifecycleTest {
         cfg.setConnectTimeout(connectTimeoutMs);
         cfg.setSyncTimeout(syncTimeoutMs);
         cfg.setAsyncTimeout(asyncTimeoutMs);
-        LifePrx prx = communicator.stringToProxy(LifePrx.class, cfg);
+        LifePrx prx = communicator.stringToProxy(LifePrx.PROXY, cfg);
         createdProxies.add((ServantProxy) prx);
         return prx;
     }

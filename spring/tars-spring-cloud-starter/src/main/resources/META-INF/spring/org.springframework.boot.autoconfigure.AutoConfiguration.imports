@@ -1,0 +1,2 @@
+com.qq.tars.spring.TarsConfiguration
+com.qq.tars.register.eureka.TarsEurekaAutoConfiguration

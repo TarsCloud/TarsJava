@@ -1,0 +1,87 @@
+/**
+ * Tencent is pleased to support the open source community by making Tars available.
+ *
+ * Copyright (C) 2016 THL A29 Limited, a Tencent company. All rights reserved.
+ *
+ * Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * https://opensource.org/licenses/BSD-3-Clause
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed
+ * under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+ * CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+
+module NativeDemo
+{
+    enum Status
+    {
+        STATUS_OK = 0,
+        STATUS_PENDING = 1,
+        STATUS_FAILED = 2
+    };
+
+    struct DemoItem
+    {
+        0 require int id;
+        1 optional string name = "default-item";
+        2 optional vector<byte> raw;
+        3 optional Status status = STATUS_OK;
+    };
+
+    struct DemoRequest
+    {
+        0 require bool enabled;
+        1 require byte bVal;
+        2 require short sVal;
+        3 require int iVal;
+        4 require long lVal;
+        5 require float fVal;
+        6 require double dVal;
+        7 require string requestId;
+        8 optional vector<byte> payload;
+        9 optional Status status = STATUS_OK;
+        10 optional DemoItem primaryItem;
+        11 optional vector<DemoItem> items;
+        12 optional map<string, DemoItem> itemMap;
+    };
+
+    struct DemoResponse
+    {
+        0 require int code;
+        1 optional string message = "";
+        2 optional Status status = STATUS_OK;
+        3 optional vector<byte> echoedPayload;
+        4 optional DemoRequest echoedRequest;
+    };
+
+    interface Demo
+    {
+        string hello(int id, string name, bool flag, double ratio);
+
+        DemoResponse echoStruct(DemoRequest req);
+
+        int computeWithOut(
+            int a,
+            long b,
+            string tag,
+            out long sum,
+            out string summary,
+            out DemoItem item,
+            out vector<byte> digest
+        );
+
+        void notifyOnly(int seq, string note);
+
+        int getNotifyCount();
+
+        string routedEcho(routekey string routeKey, string payload);
+    };
+
+    interface PushDemo
+    {
+        string subscribe(string topic, vector<byte> payload);
+    };
+};

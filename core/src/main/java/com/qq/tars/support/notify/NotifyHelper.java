@@ -49,7 +49,7 @@ public class NotifyHelper {
                 return;
             }
 
-            NotifyPrx notifyPrx = communicator.stringToProxy(NotifyPrx.class, ConfigurationManager.getInstance().getServerConfig().getNotify());
+            NotifyPrx notifyPrx = communicator.stringToProxy(NotifyPrx.PROXY, ConfigurationManager.getInstance().getServerConfig().getNotify());
             notifyPrx.promise_notifyServer(app + "." + server, level.value(), message);
         } catch (Exception e) {
             omLogger.log(Level.SEVERE, "RemoteNotify|notify error", e);
@@ -81,7 +81,7 @@ public class NotifyHelper {
             if (communicator == null) {
                 return;
             }
-            NotifyPrx notifyPrx = communicator.stringToProxy(NotifyPrx.class, ConfigurationManager.getInstance().getServerConfig().getNotify());
+            NotifyPrx notifyPrx = communicator.stringToProxy(NotifyPrx.PROXY, ConfigurationManager.getInstance().getServerConfig().getNotify());
             if (sync) notifyPrx.reportServer(app + "." + server, Thread.currentThread().getId() + "", result);
             else notifyPrx.promise_reportServer(app + "." + server, Thread.currentThread().getId() + "", result);
         } catch (Exception e) {

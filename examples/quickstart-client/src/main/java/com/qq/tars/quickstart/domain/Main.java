@@ -18,9 +18,12 @@ package com.qq.tars.quickstart.domain;
 import com.qq.tars.client.Communicator;
 import com.qq.tars.client.CommunicatorConfig;
 import com.qq.tars.client.CommunicatorFactory;
+import com.qq.tars.client.ServantProxy;
 import com.qq.tars.quickstart.client.testapp.HelloPrx;
 import com.qq.tars.quickstart.client.testapp.HelloPrxCallback;
-import java.util.concurrent.CompletableFuture;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -28,44 +31,55 @@ public class Main {
 
     private static final Logger logger = Logger.getLogger(Main.class.getName());
 
-    public static void main(String[] args) throws InterruptedException {
-        // Start configuration locally
+    public static void main(String[] args) throws Exception {
+        String objName = args != null && args.length > 0
+                ? args[0]
+                : "TestApp.HelloServer.HelloObj@tcp -h 127.0.0.1 -p 18601 -t 60000";
+
         CommunicatorConfig cfg = new CommunicatorConfig();
-        // Start communicator locally
         Communicator communicator = CommunicatorFactory.getInstance().getCommunicator(cfg);
-        //warn If the deployment is started on the tars, you can only use the following constructor to get the communicator
-        //Communicator communicator = CommunicatorFactory.getInstance().getCommunicator();
-        HelloPrx proxy = communicator.stringToProxy(HelloPrx.class, "TestApp.HelloServer.HelloObj@tcp -h 127.0.0.1 -p 18601 -t 60000");
-        //Synchronous call
-        String ret = proxy.hello(1000, "Hello World");
-        System.out.println(ret);
+        HelloPrx proxy = communicator.stringToProxy(HelloPrx.PROXY, objName);
+        try {
+            // Synchronous call
+            String ret = proxy.hello(1000, "Hello World");
+            System.out.println(ret);
 
-        //One-way call
-        proxy.async_hello(null, 1000, "Hello World");
+            // One-way call
+            proxy.async_hello(null, 1000, "Hello World");
 
-        //Asynchronous call
-        proxy.async_hello(new HelloPrxCallback() {
+            // Asynchronous callback call (zero-reflection direct dispatch)
+            CountDownLatch asyncLatch = new CountDownLatch(1);
+            proxy.async_hello(new HelloPrxCallback() {
 
-            @Override
-            public void callback_expired() {
+                @Override
+                public void callback_expired() {
+                    logger.warning("async hello expired");
+                    asyncLatch.countDown();
+                }
+
+                @Override
+                public void callback_exception(Throwable ex) {
+                    logger.log(Level.WARNING, "async hello failed", ex);
+                    asyncLatch.countDown();
+                }
+
+                @Override
+                public void callback_hello(String ret) {
+                    logger.log(Level.INFO, "invoke use async {0}", ret);
+                    asyncLatch.countDown();
+                }
+            }, 1000, "Hello World");
+
+            // CompletableFuture promise call
+            String promiseRet = proxy.promise_hello(1000, "hello world").get(5, TimeUnit.SECONDS);
+            logger.log(Level.INFO, "invoke use promise {0}", promiseRet);
+
+            asyncLatch.await(5, TimeUnit.SECONDS);
+        } finally {
+            if (proxy instanceof ServantProxy) {
+                ((ServantProxy) proxy).destroy();
             }
-
-            @Override
-            public void callback_exception(Throwable ex) {
-            }
-
-            @Override
-            public void callback_hello(String ret) {
-                Main.logger.log(Level.INFO, "invoke use async {0}", ret);
-
-            }
-        }, 1000, "Hello World");
-
-        proxy.promise_hello(1000, "hello world").thenCompose(x -> {
-            logger.log(Level.INFO, "invoke use promise {0}", x);
-            return CompletableFuture.completedFuture(0);
-        });
-
-        Thread.sleep(1000l);
+            communicator.shutdown();
+        }
     }
 }

@@ -1,13 +1,13 @@
 /**
  * Tencent is pleased to support the open source community by making Tars available.
- * <p>
+ *
  * Copyright (C) 2016 THL A29 Limited, a Tencent company. All rights reserved.
- * <p>
+ *
  * Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
  * in compliance with the License. You may obtain a copy of the License at
- * <p>
+ *
  * https://opensource.org/licenses/BSD-3-Clause
- * <p>
+ *
  * Unless required by applicable law or agreed to in writing, software distributed
  * under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
@@ -18,13 +18,13 @@ package com.qq.tars.rpc.protocol.tars;
 
 import com.qq.tars.common.util.HexUtil;
 import com.qq.tars.protocol.tars.TarsInputStream;
-import com.qq.tars.protocol.tars.support.TarsMethodInfo;
-import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.protocol.ServantRequest;
+import io.netty.buffer.ByteBuf;
+import io.netty.util.ReferenceCountUtil;
 
-import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 public class TarsServantRequest extends ServantRequest implements java.io.Serializable {
     private static final AtomicInteger INVOKE_REQUEST_ID = new AtomicInteger(0);
@@ -40,10 +40,14 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
     private Map<String, String> context;
 
     private Class<?> api;
-    private TarsMethodInfo methodInfo;
-    private Object[] methodParameters;
 
-    private TarsInputStream inputStream;
+    private transient TarsBodyWriter bodyWriter;
+    private transient TarsBodyReader<?> bodyReader;
+    private transient Consumer<TarsInputStream> asyncSuccessHandler;
+    private transient ByteBuf bodyBuffer;
+    private transient Consumer<Object> routeKeyCallback;
+
+    private transient TarsInputStream inputStream;
 
     private String charsetName;
 
@@ -118,7 +122,6 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
         this.functionName = functionName;
     }
 
-
     public void setRequestId(int requestId) {
         this.requestId = requestId;
     }
@@ -129,6 +132,68 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
 
     public void setData(byte[] data) {
         this.data = data;
+    }
+
+    public ByteBuf getBodyBuffer() {
+        return bodyBuffer;
+    }
+
+    public void setBodyBuffer(ByteBuf bodyBuffer) {
+        ByteBuf prev = this.bodyBuffer;
+        if (prev != null && prev != bodyBuffer) {
+            ReferenceCountUtil.safeRelease(prev);
+        }
+        this.bodyBuffer = bodyBuffer;
+    }
+
+    /**
+     * Idempotently release any retained Netty {@link ByteBuf} body slice attached to this request.
+     */
+    public void releaseBody() {
+        ByteBuf buf = this.bodyBuffer;
+        if (buf != null) {
+            this.bodyBuffer = null;
+            ReferenceCountUtil.safeRelease(buf);
+        }
+    }
+
+    public TarsBodyWriter getBodyWriter() {
+        return bodyWriter;
+    }
+
+    public void setBodyWriter(TarsBodyWriter bodyWriter) {
+        this.bodyWriter = bodyWriter;
+    }
+
+    public TarsBodyReader<?> getBodyReader() {
+        return bodyReader;
+    }
+
+    public void setBodyReader(TarsBodyReader<?> bodyReader) {
+        this.bodyReader = bodyReader;
+    }
+
+    public Consumer<TarsInputStream> getAsyncSuccessHandler() {
+        return asyncSuccessHandler;
+    }
+
+    public void setAsyncSuccessHandler(Consumer<TarsInputStream> asyncSuccessHandler) {
+        this.asyncSuccessHandler = asyncSuccessHandler;
+    }
+
+    public void setRouteKeyCallback(Consumer<Object> routeKeyCallback) {
+        this.routeKeyCallback = routeKeyCallback;
+    }
+
+    /**
+     * Invoked by static dispatchers for operations with a {@code routekey} parameter to trigger
+     * passive dyeing checks without reflection.
+     */
+    public void notifyRouteKey(Object routeKey) {
+        Consumer<Object> callback = this.routeKeyCallback;
+        if (callback != null && routeKey != null) {
+            callback.accept(routeKey);
+        }
     }
 
     public int getTimeout() {
@@ -155,24 +220,8 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
         this.context = context;
     }
 
-    public TarsMethodInfo getMethodInfo() {
-        return methodInfo;
-    }
-
-    public void setMethodInfo(TarsMethodInfo methodInfo) {
-        this.methodInfo = methodInfo;
-    }
-
-    public Object[] getMethodParameters() {
-        return methodParameters;
-    }
-
-    public void setMethodParameters(Object[] methodParameters) {
-        this.methodParameters = methodParameters;
-    }
-
     public boolean isAsync() {
-        return methodInfo != null && TarsHelper.isAsync(methodInfo.getMethodName());
+        return getInvokeStatus() == InvokeStatus.ASYNC_CALL || asyncSuccessHandler != null;
     }
 
     public String getCharsetName() {
@@ -212,9 +261,6 @@ public class TarsServantRequest extends ServantRequest implements java.io.Serial
                 ", status=" + status +
                 ", context=" + context +
                 ", api=" + api +
-                ", methodInfo=" + methodInfo +
-                ", methodParameters=" + Arrays.toString(methodParameters) +
-                ", inputStream=" + inputStream +
                 ", charsetName='" + charsetName + '\'' +
                 ", ret=" + ret +
                 '}';

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_BASE="${1:-${SCRIPT_DIR}/../tars-maven-plugin/src/main/resources/bin}"
+OUT_BASE="${1:-${SCRIPT_DIR}/../tarsc-bin}"
 
 TARGETS=(
   "darwin arm64 tarsc"

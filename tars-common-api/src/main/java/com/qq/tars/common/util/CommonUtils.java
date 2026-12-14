@@ -21,32 +21,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
-@SuppressWarnings("unchecked")
 public class CommonUtils {
-
-    public static <T> T newInstance(Class<?> clazz) {
-        try {
-            return (T) clazz.newInstance();
-        } catch (Exception e) {
-            throw new RuntimeException("instance Class: " + clazz.getName() + " with ex: " + e.getMessage(), e);
-        }
-    }
-
-    public static <T> T newInstance(String className) {
-        try {
-            return (T) Class.forName(className).newInstance();
-        } catch (Exception e) {
-            throw new RuntimeException("instance Class: " + className + " with ex: " + e.getMessage(), e);
-        }
-    }
-
-    public static Class<?> forName(String className) {
-        try {
-            return Class.forName(className);
-        } catch (Exception e) {
-            throw new RuntimeException("forName Class: " + className + " with ex: " + e.getMessage(), e);
-        }
-    }
 
     public static boolean isEmpty(String input) {
         return null == input || input.trim().isEmpty();

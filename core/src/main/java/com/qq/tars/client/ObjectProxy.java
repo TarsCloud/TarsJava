@@ -1,13 +1,13 @@
 /**
  * Tencent is pleased to support the open source community by making Tars available.
- * <p>
+ *
  * Copyright (C) 2016 THL A29 Limited, a Tencent company. All rights reserved.
- * <p>
+ *
  * Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
  * in compliance with the License. You may obtain a copy of the License at
- * <p>
+ *
  * https://opensource.org/licenses/BSD-3-Clause
- * <p>
+ *
  * Unless required by applicable law or agreed to in writing, software distributed
  * under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
@@ -17,10 +17,13 @@
 package com.qq.tars.client;
 
 import com.qq.tars.client.push.PushCallback;
+import com.qq.tars.client.rpc.tars.TarsInvoker;
 import com.qq.tars.client.support.ServantCacheManager;
 import com.qq.tars.client.util.ParseTools;
 import com.qq.tars.common.support.ScheduledExecutorManager;
+import com.qq.tars.common.util.Constants;
 import com.qq.tars.common.util.StringUtils;
+import com.qq.tars.protocol.tars.TarsInputStream;
 import com.qq.tars.register.RegisterManager;
 import com.qq.tars.rpc.common.InvokeContext;
 import com.qq.tars.rpc.common.Invoker;
@@ -31,43 +34,47 @@ import com.qq.tars.rpc.common.exc.NoInvokerException;
 import com.qq.tars.rpc.exc.ClientException;
 import com.qq.tars.rpc.exc.NoConnectionException;
 import com.qq.tars.rpc.exc.TarsException;
+import com.qq.tars.rpc.protocol.tars.TarsBodyReader;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsProxyInvoker;
+import com.qq.tars.rpc.protocol.tars.support.TarsAbstractCallback;
 import com.qq.tars.support.log.LoggerFactory;
 import com.qq.tars.support.stat.InvokeStatHelper;
 
+import java.util.Collections;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Method;
-import java.util.Random;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
-
-public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
+public final class ObjectProxy<T> implements TarsProxyInvoker {
     private static final Logger logger = LoggerFactory.getClientLogger();
+    private static final Class<?>[] EMPTY_PARAM_TYPES = new Class<?>[0];
+    private static final Object[] EMPTY_ARGS = new Object[0];
+    private static final InvokeContext EMPTY_INVOKE_CONTEXT = new StaticInvokeContext("", Collections.emptyMap());
 
     private final Class<T> api;
-    // private final String objName;
     private final Communicator communicator;
-
     private final ServantCacheManager servantCacheManager = ServantCacheManager.getInstance();
 
     private volatile ServantProxyConfig servantProxyConfig;
 
-    private LoadBalance loadBalancer;
-    private ProtocolInvoker<T> protocolInvoker;
+    private final LoadBalance<T> loadBalancer;
+    private final ProtocolInvoker<T> protocolInvoker;
     private volatile PushCallback pushCallback;
     private ScheduledFuture<?> statReportFuture;
     private ScheduledFuture<?> queryRefreshFuture;
 
     private final Object refreshLock = new Object();
-
     private final Random random = new Random(System.currentTimeMillis() / 1000);
 
-    public ObjectProxy(Class<T> api, ServantProxyConfig servantProxyConfig, LoadBalance loadBalance,
-            ProtocolInvoker<T> protocolInvoker, Communicator communicator) {
+    public ObjectProxy(Class<T> api, ServantProxyConfig servantProxyConfig, LoadBalance<T> loadBalance,
+                       ProtocolInvoker<T> protocolInvoker, Communicator communicator) {
         this.api = api;
-        // this.objName = objName;
         this.communicator = communicator;
         this.servantProxyConfig = servantProxyConfig;
         this.loadBalancer = loadBalance;
@@ -75,114 +82,106 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
         this.initialize();
     }
 
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        try {
-            switch (method.getName()) {
-                case "toString":
-                    if (method.getParameterCount() == 0) {
-                        return this.toString();
-                    }
-                    break;
-                case "hashCode":
-                    if (method.getParameterCount() == 0) {
-                        return this.hashCode();
-                    }
-                    break;
-                case "equals":
-                    if (method.getParameterCount() == 1) {
-                        return this.equals(args[0]);
-                    }
-                    break;
-                case "getObjectName":
-                    if (method.getParameterCount() == 0) {
-                        return this.getObjectName();
-                    }
-                    break;
-                case "getApi":
-                    if (method.getParameterCount() == 0) {
-                        return this.getApi();
-                    }
-                    break;
-                case "getConfig":
-                    if (method.getParameterCount() == 0) {
-                        return this.getConfig();
-                    }
-                    break;
-                case "destroy":
-                    if (method.getParameterCount() == 0) {
-                        this.destroy();
-                        return null;
-                    }
-                    break;
-                case "refresh":
-                    if (method.getParameterCount() == 0) {
-                        this.refresh();
-                        return null;
-                    }
-                    break;
-                case "setPushCallback": {
-                    int paramCount = method.getParameterCount();
-                    if (paramCount == 1) {
-                        Class<?>[] parameterTypes = method.getParameterTypes();
-                        if (PushCallback.class.isAssignableFrom(parameterTypes[0])) {
-                            this.setPushCallback((PushCallback) args[0]);
-                            return null;
-                        }
-                    } else if (paramCount == 2) {
-                        Class<?>[] parameterTypes = method.getParameterTypes();
-                        if (PushCallback.class.isAssignableFrom(parameterTypes[0])
-                                && (parameterTypes[1] == long.class || parameterTypes[1] == Long.class)) {
-                            this.setPushCallback((PushCallback) args[0], ((Number) args[1]).longValue());
-                            return null;
-                        }
-                    }
-                    break;
-                }
-                case "getPushCallback":
-                    if (method.getParameterCount() == 0) {
-                        return this.getPushCallback();
-                    }
-                    break;
-                case "updateEndpoints":
-                    if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == String.class) {
-                        this.updateEndpoints((String) args[0]);
-                        return null;
-                    }
-                    break;
-                default:
-                    break;
-            }
+    private InvokeContext createSelectContext(String functionName, Map<String, String> context) {
+        if (context == null || context.isEmpty()) {
+            return EMPTY_INVOKE_CONTEXT;
+        }
+        return new StaticInvokeContext(functionName, context);
+    }
 
-            InvokeContext context = protocolInvoker.createContext(proxy, method, args);
-            Invoker invoker = loadBalancer.select(context);
-            return invoker.invoke(context);
+    private Invoker<T> selectInvoker(String functionName, Map<String, String> context) throws NoInvokerException {
+        return loadBalancer.select(createSelectContext(functionName, context));
+    }
+
+    private RuntimeException translateException(Throwable e) {
+        if (logger.isLoggable(Level.FINE)) {
+            logger.log(Level.FINE, servantProxyConfig.getSimpleObjectName() + " error occurred on invoke|"
+                    + e.getLocalizedMessage(), e);
+        }
+        if (e instanceof NoInvokerException) {
+            return new NoConnectionException(servantProxyConfig.getSimpleObjectName(), e.getLocalizedMessage(), e);
+        }
+        if (e instanceof TarsException) {
+            return (TarsException) e;
+        }
+        if (e instanceof Error) {
+            throw (Error) e;
+        }
+        return new ClientException(servantProxyConfig.getSimpleObjectName(), e.getLocalizedMessage(), e);
+    }
+
+    @Override
+    public <R> R invokeSync(String functionName, TarsBodyWriter writer, TarsBodyReader<R> reader,
+                            Map<String, String> context) {
+        try {
+            Invoker<T> invoker = selectInvoker(functionName, context);
+            if (invoker instanceof TarsInvoker) {
+                return ((TarsInvoker<T>) invoker).invokeSync(functionName, writer, reader, context);
+            }
+            throw new IllegalStateException("Unsupported invoker type: " + invoker.getClass().getName());
         } catch (Throwable e) {
-            if (logger.isLoggable(Level.FINE)) {
-                logger.log(Level.FINE, servantProxyConfig.getSimpleObjectName() + " error occurred on invoke|"
-                        + e.getLocalizedMessage(), e);
+            throw translateException(e);
+        }
+    }
+
+    @Override
+    public void invokeAsync(String functionName, TarsBodyWriter writer, TarsAbstractCallback callback,
+                            Consumer<TarsInputStream> onSuccess, Map<String, String> context) {
+        try {
+            Invoker<T> invoker = selectInvoker(functionName, context);
+            if (invoker instanceof TarsInvoker) {
+                ((TarsInvoker<T>) invoker).invokeAsync(functionName, writer, callback, onSuccess, context);
+                return;
             }
-            if (e instanceof NoInvokerException) {
-                throw new NoConnectionException(servantProxyConfig.getSimpleObjectName(), e.getLocalizedMessage(), e);
+            throw new IllegalStateException("Unsupported invoker type: " + invoker.getClass().getName());
+        } catch (Throwable e) {
+            throw translateException(e);
+        }
+    }
+
+    @Override
+    public <R> CompletableFuture<R> invokePromise(String functionName, TarsBodyWriter writer,
+                                                  TarsBodyReader<R> reader, Map<String, String> context) {
+        try {
+            Invoker<T> invoker = selectInvoker(functionName, context);
+            if (invoker instanceof TarsInvoker) {
+                return ((TarsInvoker<T>) invoker).invokePromise(functionName, writer, reader, context);
             }
-            if (e instanceof TarsException) {
-                throw e;
+            throw new IllegalStateException("Unsupported invoker type: " + invoker.getClass().getName());
+        } catch (Throwable e) {
+            throw translateException(e);
+        }
+    }
+
+    @Override
+    public void tars_ping() {
+        try {
+            Invoker<T> invoker = selectInvoker(Constants.TARS_PING, null);
+            if (invoker instanceof TarsInvoker) {
+                ((TarsInvoker<T>) invoker).invokePing(null);
+                return;
             }
-            throw new ClientException(servantProxyConfig.getSimpleObjectName(), e.getLocalizedMessage(), e);
+            throw new IllegalStateException("Unsupported invoker type: " + invoker.getClass().getName());
+        } catch (Throwable e) {
+            throw translateException(e);
         }
     }
 
     public Url selectUrl() {
-        return loadBalancer.select(null).getUrl();
+        return loadBalancer.select(EMPTY_INVOKE_CONTEXT).getUrl();
     }
 
+    @Override
     public Class<T> getApi() {
         return api;
     }
 
+    @Override
     public String getObjectName() {
         return servantProxyConfig.getSimpleObjectName();
     }
 
+    @Override
     public void refresh() {
         synchronized (refreshLock) {
             registryStatReporter();
@@ -192,14 +191,18 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
         }
     }
 
+    @Override
     public void destroy() {
-        if (statReportFuture != null)
+        if (statReportFuture != null) {
             statReportFuture.cancel(false);
-        if (queryRefreshFuture != null)
+        }
+        if (queryRefreshFuture != null) {
             queryRefreshFuture.cancel(false);
+        }
         protocolInvoker.destroy();
     }
 
+    @Override
     public ServantProxyConfig getConfig() {
         return servantProxyConfig;
     }
@@ -268,8 +271,60 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
         }
     }
 
-    private class ServantNodeRefresher implements Runnable {
+    private static final class StaticInvokeContext implements InvokeContext {
+        private final String methodName;
+        private final Map<String, String> attachments;
+        private Invoker<?> invoker;
 
+        StaticInvokeContext(String methodName, Map<String, String> attachments) {
+            this.methodName = methodName;
+            this.attachments = attachments != null ? attachments : Collections.emptyMap();
+        }
+
+        @Override
+        public void setInvoker(Invoker<?> invoker) {
+            this.invoker = invoker;
+        }
+
+        @Override
+        public Invoker<?> getInvoker() {
+            return invoker;
+        }
+
+        @Override
+        public String getMethodName() {
+            return methodName;
+        }
+
+        @Override
+        public Object[] getArguments() {
+            return EMPTY_ARGS;
+        }
+
+        @Override
+        public Class<?>[] getParameterTypes() {
+            return EMPTY_PARAM_TYPES;
+        }
+
+        @Override
+        public Object getAttachment(String key) {
+            return attachments.get(key);
+        }
+
+        @Override
+        public Object getAttachment(String key, String defaultValue) {
+            String value = attachments.get(key);
+            return value != null ? value : defaultValue;
+        }
+
+        @Override
+        public Map<String, String> getAttachments() {
+            return attachments;
+        }
+    }
+
+    private class ServantNodeRefresher implements Runnable {
+        @Override
         public void run() {
             long begin = System.currentTimeMillis();
             try {
@@ -291,14 +346,14 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
             } catch (Throwable e) {
                 logger.log(Level.SEVERE, servantProxyConfig.getSimpleObjectName() + " error sync server", e);
             } finally {
-                logger.log(Level.INFO, "ServantNodeRefresher run({0}), use: {1}", new Object[]{servantProxyConfig.getSimpleObjectName(),
-                        (System.currentTimeMillis() - begin)});
+                logger.log(Level.INFO, "ServantNodeRefresher run({0}), use: {1}",
+                        new Object[]{servantProxyConfig.getSimpleObjectName(), (System.currentTimeMillis() - begin)});
             }
         }
     }
 
     private class ServantStatReporter implements Runnable {
-
+        @Override
         public void run() {
             long begin = System.currentTimeMillis();
             try {
@@ -310,9 +365,5 @@ public final class ObjectProxy<T> implements ServantProxy, InvocationHandler {
                 logger.info("ServantStatReproter run(), use: " + (System.currentTimeMillis() - begin));
             }
         }
-    }
-
-    public static void main(String[] args) {
-        System.out.println("hello world");
     }
 }

@@ -15,7 +15,7 @@ import org.apache.commons.lang.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.annotation.AnnotationUtils;
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.Nullable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -72,9 +72,12 @@ public class HttpSvrTarsReportInterceptor implements HandlerInterceptor {
 
             //report http的被调指标
             ServerConfig serverConfig = ConfigurationManager.getInstance().getServerConfig();
+            if (serverConfig == null || serverConfig.getCommunicatorConfig() == null) {
+                return;
+            }
             if (StringUtils.isBlank(servantName)) {
                 findReportConstant(serverConfig);
-                if (servantAdapterConfig == null) {
+                if (servantAdapterConfig == null || servantAdapterConfig.getEndpoint() == null) {
                     log.debug("servantAdapterConfig is null. please check");
                     return;
                 }
@@ -139,6 +142,9 @@ public class HttpSvrTarsReportInterceptor implements HandlerInterceptor {
     }
 
     public void findReportConstant(ServerConfig serverConfig) {
+        if (serverConfig == null || serverConfig.getServantAdapterConfMap() == null) {
+            return;
+        }
         LinkedHashMap<String, ServantAdapterConfig> servantAdapterConfigLinkedHashMap = serverConfig.getServantAdapterConfMap();
         for (Map.Entry<String, ServantAdapterConfig> entry : servantAdapterConfigLinkedHashMap.entrySet()) {  //取servant的ObjName作为上报的servant.
             if (!entry.getKey().equalsIgnoreCase(OmConstants.AdminServant)) {

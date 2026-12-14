@@ -18,12 +18,9 @@ package com.qq.tars.rpc.common;
 
 import com.qq.tars.client.push.PushCallback;
 
-import java.lang.reflect.Method;
 import java.util.Collection;
 
 public interface ProtocolInvoker<T> {
-
-    InvokeContext createContext(Object proxy, Method method, Object[] args) throws Exception;
 
     Invoker<T> create(Class<T> api, Url url) throws Exception;
 

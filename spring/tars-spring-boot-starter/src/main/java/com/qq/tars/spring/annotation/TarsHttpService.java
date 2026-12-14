@@ -13,15 +13,31 @@
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-
 package com.qq.tars.spring.annotation;
 
-import java.lang.annotation.*;
+import org.springframework.core.annotation.AliasFor;
 
-@Target({ElementType.TYPE})
+import java.lang.annotation.Documented;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Inherited;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/**
+ * Associates a Spring WebMVC controller with a Tars HTTP servant object name so that
+ * when a Tars {@code server.conf} is present, the embedded servlet container binds to
+ * the configured HTTP adapter endpoint.
+ */
+@Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
 @Inherited
 public @interface TarsHttpService {
-    String value();
+
+    @AliasFor("name")
+    String value() default "";
+
+    @AliasFor("value")
+    String name() default "";
 }

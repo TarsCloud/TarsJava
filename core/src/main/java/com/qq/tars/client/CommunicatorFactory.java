@@ -40,7 +40,7 @@ public final class CommunicatorFactory {
         return communicator;
     }
 
-    void setCommunicator(Communicator communicator) {
+    public void setCommunicator(Communicator communicator) {
         if (communicator != null) {
             this.communicator = communicator;
         }

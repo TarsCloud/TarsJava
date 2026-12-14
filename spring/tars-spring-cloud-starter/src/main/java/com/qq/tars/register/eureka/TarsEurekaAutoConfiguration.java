@@ -13,42 +13,45 @@
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-
 package com.qq.tars.register.eureka;
 
+import com.netflix.appinfo.ApplicationInfoManager;
+import com.netflix.appinfo.HealthCheckHandler;
+import com.netflix.discovery.EurekaClient;
+import com.qq.tars.register.RegisterHandler;
 import com.qq.tars.spring.TarsConfiguration;
-import org.springframework.boot.autoconfigure.AutoConfigureAfter;
+import com.qq.tars.spring.config.TarsClientProperties;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.SearchStrategy;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.cloud.netflix.eureka.EurekaClientAutoConfiguration;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 
-import com.netflix.appinfo.ApplicationInfoManager;
-import com.netflix.appinfo.HealthCheckHandler;
-import com.netflix.discovery.EurekaClient;
-import com.qq.tars.register.RegisterHandler;
-
-@Configuration
+@AutoConfiguration(after = { TarsConfiguration.class, EurekaClientAutoConfiguration.class })
+@ConditionalOnClass(EurekaClient.class)
 @EnableConfigurationProperties({ TarsEurekaClientConfig.class, TarsEurekaInstance.class })
 @ConditionalOnProperty(value = "eureka.client.enabled", matchIfMissing = true)
-@AutoConfigureAfter({ TarsConfiguration.class, EurekaClientAutoConfiguration.class })
 public class TarsEurekaAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(value = HealthCheckHandler.class, search = SearchStrategy.CURRENT)
-    public HealthCheckHandler HealthCheckHandler() {
+    public HealthCheckHandler tarsEurekaHealthCheckHandler() {
         return new TarsEurekaHealthCheckHandler();
     }
 
     @Bean
-    public RegisterHandler registryHandler(EurekaClient client, TarsEurekaInstance instanceConfig,
-                                           HealthCheckHandler healthCheckHandler,
-                                           ApplicationInfoManager applicationInfoManager) {
+    @ConditionalOnMissingBean
+    public RegisterHandler registryHandler(
+            EurekaClient client,
+            TarsEurekaInstance instanceConfig,
+            HealthCheckHandler healthCheckHandler,
+            ApplicationInfoManager applicationInfoManager,
+            TarsClientProperties clientProperties) {
         applicationInfoManager.registerStatusChangeListener(new TarsStatusChangeListener());
-        return new EurekaRegisterHandler(client, instanceConfig, healthCheckHandler, applicationInfoManager);
+        return new EurekaRegisterHandler(
+                client, instanceConfig, healthCheckHandler, applicationInfoManager, clientProperties);
     }
-
 }

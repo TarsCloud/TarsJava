@@ -13,17 +13,27 @@
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-
 package com.qq.tars.spring.annotation;
 
-import com.qq.tars.spring.TarsServerConfiguration;
-import org.springframework.context.annotation.Import;
+import com.qq.tars.spring.TarsAutoConfiguration;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 
-import java.lang.annotation.*;
+import java.lang.annotation.Documented;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 
-@Target({ElementType.TYPE})
+/**
+ * Enables Tars RPC server and client auto-configuration.
+ *
+ * <p>Optional in standard {@code @SpringBootApplication} apps (where {@link TarsAutoConfiguration}
+ * is registered automatically via {@code AutoConfiguration.imports}), and useful in minimal test
+ * contexts or explicit configuration setups.
+ */
+@Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
-@Import(TarsServerConfiguration.class)
+@ImportAutoConfiguration(TarsAutoConfiguration.class)
 public @interface EnableTarsServer {
 }

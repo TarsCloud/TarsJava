@@ -15,11 +15,8 @@
  */
 package com.qq.tars.client.push;
 
-import com.qq.tars.common.util.VirtualThreadSupport;
-
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -29,27 +26,16 @@ import java.util.logging.Logger;
  */
 public final class PushCallbackDispatcher {
     private static final Logger logger = Logger.getLogger(PushCallbackDispatcher.class.getName());
-    private static final ExecutorService EXECUTOR = createExecutor();
+
+    private static final class ExecutorHolder {
+        static final ExecutorService INSTANCE = Executors.newVirtualThreadPerTaskExecutor();
+    }
 
     private PushCallbackDispatcher() {
     }
 
-    private static ExecutorService createExecutor() {
-        if (VirtualThreadSupport.isVirtualThreadSupported()) {
-            try {
-                return (ExecutorService) Executors.class
-                        .getMethod("newVirtualThreadPerTaskExecutor")
-                        .invoke(null);
-            } catch (Throwable ignored) {
-                // Fall back to daemon cached thread pool below
-            }
-        }
-        AtomicInteger counter = new AtomicInteger(1);
-        return Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "tars-push-callback-" + counter.getAndIncrement());
-            t.setDaemon(true);
-            return t;
-        });
+    private static ExecutorService executor() {
+        return ExecutorHolder.INSTANCE;
     }
 
     /**
@@ -60,7 +46,7 @@ public final class PushCallbackDispatcher {
             return;
         }
         byte[] data = payload != null ? payload : new byte[0];
-        EXECUTOR.execute(() -> {
+        executor().execute(() -> {
             try {
                 callback.onPush(data);
             } catch (Throwable t) {
@@ -77,7 +63,7 @@ public final class PushCallbackDispatcher {
             return;
         }
         String addr = remoteAddress != null ? remoteAddress : "";
-        EXECUTOR.execute(() -> {
+        executor().execute(() -> {
             try {
                 callback.onClose(addr);
             } catch (Throwable t) {
@@ -93,7 +79,7 @@ public final class PushCallbackDispatcher {
         if (callback == null) {
             return;
         }
-        EXECUTOR.execute(() -> {
+        executor().execute(() -> {
             try {
                 callback.onReconnect();
             } catch (Throwable t) {
@@ -109,7 +95,7 @@ public final class PushCallbackDispatcher {
         if (task == null) {
             return;
         }
-        EXECUTOR.execute(() -> {
+        executor().execute(() -> {
             try {
                 task.run();
             } catch (Throwable t) {

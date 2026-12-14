@@ -453,7 +453,7 @@ public class TarsOutputStream {
         } else if (o instanceof Collection) {
             write((Collection<?>) o, tag);
         } else {
-            TarsOutputStreamExt.write(o, tag, this);
+            throw new TarsEncodeException("unsupported type (must extend TarsStructBase): " + o.getClass().getName());
         }
     }
 

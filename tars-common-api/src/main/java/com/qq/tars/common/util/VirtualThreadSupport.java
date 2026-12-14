@@ -1,8 +1,8 @@
 package com.qq.tars.common.util;
 
-import java.lang.reflect.Method;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -14,18 +14,12 @@ public final class VirtualThreadSupport {
     public static final String SERVER_VTHREAD_ENABLED_KEY = "tars.virtual.threads.server.enabled";
 
     private static volatile ExecutorService serverVirtualExecutor;
-    private static volatile boolean unsupportedLogged = false;
 
     private VirtualThreadSupport() {
     }
 
     public static boolean isVirtualThreadSupported() {
-        try {
-            Method factoryMethod = Thread.class.getMethod("ofVirtual");
-            return factoryMethod != null;
-        } catch (NoSuchMethodException e) {
-            return false;
-        }
+        return true;
     }
 
     public static boolean isServerVirtualThreadEnabled() {
@@ -39,10 +33,6 @@ public final class VirtualThreadSupport {
     public static boolean executeServerTask(Runnable task) {
         Objects.requireNonNull(task, "task");
         if (!isServerVirtualThreadEnabled()) {
-            return false;
-        }
-        if (!isVirtualThreadSupported()) {
-            logUnsupportedOnce();
             return false;
         }
 
@@ -77,31 +67,8 @@ public final class VirtualThreadSupport {
             if (executor != null) {
                 return executor;
             }
-            serverVirtualExecutor = createVirtualThreadExecutor();
+            serverVirtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
             return serverVirtualExecutor;
-        }
-    }
-
-    private static ExecutorService createVirtualThreadExecutor() {
-        try {
-            Method method = java.util.concurrent.Executors.class.getMethod("newVirtualThreadPerTaskExecutor");
-            return (ExecutorService) method.invoke(null);
-        } catch (Throwable e) {
-            logger.log(Level.WARNING, "[tars] create virtual thread executor failed, {0}", e.getMessage());
-            return null;
-        }
-    }
-
-    private static void logUnsupportedOnce() {
-        if (unsupportedLogged) {
-            return;
-        }
-        synchronized (VirtualThreadSupport.class) {
-            if (unsupportedLogged) {
-                return;
-            }
-            unsupportedLogged = true;
-            logger.warning("[tars] virtual threads are enabled but current JDK does not support them");
         }
     }
 }

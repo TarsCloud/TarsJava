@@ -21,11 +21,17 @@ import com.qq.tars.client.CommunicatorFactory;
 import com.qq.tars.client.ServantProxy;
 import com.qq.tars.client.ServantProxyConfig;
 import com.qq.tars.common.support.Endpoint;
-import com.qq.tars.protocol.annotation.Servant;
-import com.qq.tars.protocol.tars.annotation.TarsMethodParameter;
+import com.qq.tars.protocol.tars.TarsInputStream;
 import com.qq.tars.rpc.netty.NettyTransporterFactory;
 import com.qq.tars.rpc.netty.NettyTransporterServer;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
+import com.qq.tars.rpc.protocol.tars.AbstractTarsProxy;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsDispatchableServant;
+import com.qq.tars.rpc.protocol.tars.TarsProxyDescriptor;
+import com.qq.tars.rpc.protocol.tars.TarsProxyInvoker;
+import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;
+import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
+import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.server.apps.BaseAppContext;
 import com.qq.tars.server.config.ConfigurationManager;
 import com.qq.tars.server.config.ServantAdapterConfig;
@@ -43,6 +49,7 @@ import org.junit.Test;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
@@ -64,14 +71,54 @@ public class TarsTransportDnsIntegrationTest {
 
     private static final String DNS_OBJ = "TestApp.DnsServer.DnsObj";
 
-    @Servant
-    public interface DnsEchoServant {
-        String pingHost(@TarsMethodParameter(name = "msg") String msg);
+    public interface DnsEchoServant extends TarsDispatchableServant {
+        String pingHost(String msg);
+
+        @Override
+        default TarsServantDispatcher<DnsEchoServant> _tarsDispatcher() {
+            return new TarsServantDispatcher<DnsEchoServant>() {
+                @Override
+                public Class<DnsEchoServant> apiClass() {
+                    return DnsEchoServant.class;
+                }
+
+                @Override
+                public DnsEchoServant servantImpl() {
+                    return DnsEchoServant.this;
+                }
+
+                @Override
+                public TarsBodyWriter dispatch(TarsServantRequest req, TarsInputStream is,
+                                               TarsServantResponse resp, Charset charset) {
+                    if (!"pingHost".equals(req.getFunctionName())) {
+                        return TarsServantDispatcher.NO_FUNC;
+                    }
+                    String msg = is.readString(1, false);
+                    final String ret = DnsEchoServant.this.pingHost(msg);
+                    return os -> { if (ret != null) os.write(ret, 0); };
+                }
+            };
+        }
     }
 
-    @Servant
     public interface DnsEchoPrx {
-        String pingHost(@TarsMethodParameter(name = "msg") String msg);
+        TarsProxyDescriptor<DnsEchoPrx> PROXY = TarsProxyDescriptor.of(DnsEchoPrx.class, DnsEchoPrxProxy::new);
+
+        String pingHost(String msg);
+    }
+
+    public static final class DnsEchoPrxProxy extends AbstractTarsProxy implements DnsEchoPrx {
+        public DnsEchoPrxProxy(TarsProxyInvoker invoker) {
+            super(invoker);
+        }
+
+        @Override
+        public String pingHost(String msg) {
+            return invoker.invokeSync("pingHost",
+                    os -> { if (msg != null) os.write(msg, 1); },
+                    is -> is.readString(0, false),
+                    null);
+        }
     }
 
     @Test
@@ -105,7 +152,6 @@ public class TarsTransportDnsIntegrationTest {
         try {
             // 1. Start Tars RPC server on IPv4 127.0.0.1 and call via custom DNS hostname
             DnsEchoServant impl = msg -> "dns-rpc:" + msg;
-            AnalystManager.getInstance().registry("", DnsEchoServant.class, DNS_OBJ);
 
             Endpoint ep = new Endpoint("tcp", "127.0.0.1", 0, 60000, 0, 0, null);
             ServerConfig serverConfig = new ServerConfig();
@@ -137,7 +183,7 @@ public class TarsTransportDnsIntegrationTest {
             ServantProxyConfig prxCfg = new ServantProxyConfig(
                     DNS_OBJ + "@tcp -h rpc-svc.tars.test -p " + rpcPort + " -t 5000");
             prxCfg.setConnections(1);
-            DnsEchoPrx prx = comm.stringToProxy(DnsEchoPrx.class, prxCfg);
+            DnsEchoPrx prx = comm.stringToProxy(DnsEchoPrx.PROXY, prxCfg);
             rpcProxy = (ServantProxy) prx;
 
             assertEquals("dns-rpc:hello-dns", prx.pingHost("hello-dns"));

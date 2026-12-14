@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.qq.tars.spring.config.TarsClientProperties;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.context.event.ContextStoppedEvent;
 import org.springframework.context.event.EventListener;
@@ -46,23 +45,31 @@ public class EurekaRegisterHandler implements RegisterHandler {
 
     private ApplicationInfoManager applicationInfoManager;
 
-    @Autowired
-    private TarsClientProperties clientProperties;
+    private final TarsClientProperties clientProperties;
 
-    private AtomicBoolean isRegistered = new AtomicBoolean(false);
+    private final AtomicBoolean isRegistered = new AtomicBoolean(false);
 
     public EurekaRegisterHandler(EurekaClient client, TarsEurekaInstance instanceConfig,
                                  HealthCheckHandler healthCheckHandler, ApplicationInfoManager applicationInfoManager) {
+        this(client, instanceConfig, healthCheckHandler, applicationInfoManager, null);
+    }
+
+    public EurekaRegisterHandler(EurekaClient client, TarsEurekaInstance instanceConfig,
+                                 HealthCheckHandler healthCheckHandler, ApplicationInfoManager applicationInfoManager,
+                                 TarsClientProperties clientProperties) {
         this.client = client;
         this.instanceConfig = instanceConfig;
         this.healthCheckHandler = healthCheckHandler;
         this.applicationInfoManager = applicationInfoManager;
+        this.clientProperties = clientProperties;
     }
 
     @EventListener(ContextRefreshedEvent.class)
     public void onApplicationEvent(ContextRefreshedEvent ev) {
         start();
-        clientProperties.setLocator("eureka instance");
+        if (clientProperties != null) {
+            clientProperties.setLocator("eureka instance");
+        }
     }
 
     @EventListener(ContextStoppedEvent.class)

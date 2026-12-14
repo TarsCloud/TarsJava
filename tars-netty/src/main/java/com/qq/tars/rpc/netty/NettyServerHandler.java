@@ -18,6 +18,7 @@ package com.qq.tars.rpc.netty;
 
 import com.qq.tars.client.rpc.ChannelHandler;
 import com.qq.tars.common.util.CommonUtils;
+import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.server.config.ServantAdapterConfig;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
@@ -109,7 +110,14 @@ public class NettyServerHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        handler.received(ctx.channel(), msg);
+        try {
+            handler.received(ctx.channel(), msg);
+        } catch (Throwable t) {
+            if (msg instanceof TarsServantRequest) {
+                ((TarsServantRequest) msg).releaseBody();
+            }
+            throw t;
+        }
     }
 
     @Override

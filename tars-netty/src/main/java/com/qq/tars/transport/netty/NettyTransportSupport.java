@@ -16,6 +16,7 @@
 package com.qq.tars.transport.netty;
 
 import com.qq.tars.rpc.netty.NettyNativeTransportSelector;
+import com.qq.tars.transport.CachingDnsResolver;
 import com.qq.tars.transport.DnsResolver;
 import com.qq.tars.transport.TransportConfig;
 import io.netty.bootstrap.Bootstrap;
@@ -64,17 +65,23 @@ import java.util.logging.Logger;
 public final class NettyTransportSupport {
     private static final Logger logger = Logger.getLogger(NettyTransportSupport.class.getName());
     private static final int DEFAULT_CLIENT_IO_THREADS = Math.min(Runtime.getRuntime().availableProcessors() + 8, 32);
-    private static final NettyNativeTransportSelector.Transport TRANSPORT = NettyNativeTransportSelector.current();
-    private static final EventLoopGroup SHARED_CLIENT_GROUP = newEventLoopGroup(DEFAULT_CLIENT_IO_THREADS, "tars-transport-client");
+
+    private static final class TransportHolder {
+        static final NettyNativeTransportSelector.Transport INSTANCE = NettyNativeTransportSelector.current();
+    }
+
+    private static final class SharedClientGroupHolder {
+        static final EventLoopGroup INSTANCE = newEventLoopGroup(DEFAULT_CLIENT_IO_THREADS, "tars-transport-client");
+    }
 
     private static volatile DnsResolver customDefaultResolver;
-    private static volatile NettyDnsResolver builtinDefaultResolver;
+    private static volatile DnsResolver builtinDefaultResolver;
 
     private NettyTransportSupport() {
     }
 
     public static NettyNativeTransportSelector.Transport currentTransport() {
-        return TRANSPORT;
+        return TransportHolder.INSTANCE;
     }
 
     /**
@@ -84,7 +91,7 @@ public final class NettyTransportSupport {
         int nThreads = Math.max(1, threads);
         String prefix = (threadPrefix == null || threadPrefix.isEmpty()) ? "tars-transport" : threadPrefix;
         ThreadFactory threadFactory = new DefaultThreadFactory(prefix, true);
-        switch (TRANSPORT) {
+        switch (currentTransport()) {
             case EPOLL:
                 return new EpollEventLoopGroup(nThreads, threadFactory);
             case KQUEUE:
@@ -95,26 +102,32 @@ public final class NettyTransportSupport {
     }
 
     /**
-     * Return the shared client-side {@link EventLoopGroup}.
+     * Return the lazily initialized shared client-side {@link EventLoopGroup}.
      */
     public static EventLoopGroup sharedClientEventLoopGroup() {
-        return SHARED_CLIENT_GROUP;
+        return SharedClientGroupHolder.INSTANCE;
+    }
+
+    private static boolean useJdkDnsInNativeImage() {
+        return System.getProperty("org.graalvm.nativeimage.imagecode") != null
+                && !Boolean.getBoolean(NettyNativeTransportSelector.FORCE_NATIVE_TRANSPORT_PROP);
     }
 
     /**
      * Return the process-wide default {@link DnsResolver}.
+     * Defaults to JDK {@link CachingDnsResolver} in GraalVM Native Image to avoid native DNS JNI issues.
      */
     public static DnsResolver defaultDnsResolver() {
         DnsResolver custom = customDefaultResolver;
         if (custom != null) {
             return custom;
         }
-        NettyDnsResolver builtin = builtinDefaultResolver;
+        DnsResolver builtin = builtinDefaultResolver;
         if (builtin == null) {
             synchronized (NettyTransportSupport.class) {
                 builtin = builtinDefaultResolver;
                 if (builtin == null) {
-                    builtin = new NettyDnsResolver();
+                    builtin = useJdkDnsInNativeImage() ? new CachingDnsResolver() : new NettyDnsResolver();
                     builtinDefaultResolver = builtin;
                 }
             }
@@ -152,13 +165,14 @@ public final class NettyTransportSupport {
 
         Bootstrap bootstrap = new Bootstrap();
         bootstrap.group(group);
+        NettyNativeTransportSelector.Transport transport = currentTransport();
         if (logger.isLoggable(Level.FINE)) {
-            logger.log(Level.FINE, "[tars] client transport={0}", TRANSPORT);
-            if (TRANSPORT == NettyNativeTransportSelector.Transport.NIO) {
+            logger.log(Level.FINE, "[tars] client transport={0}", transport);
+            if (transport == NettyNativeTransportSelector.Transport.NIO) {
                 logger.log(Level.FINE, "[tars] fallback to NIO, {0}", NettyNativeTransportSelector.unavailableCause());
             }
         }
-        switch (TRANSPORT) {
+        switch (transport) {
             case EPOLL:
                 bootstrap.channelFactory(EpollSocketChannel::new);
                 break;
@@ -192,7 +206,7 @@ public final class NettyTransportSupport {
         TransportConfig cfg = config != null ? config : TransportConfig.defaults();
 
         ServerBootstrap bootstrap = new ServerBootstrap();
-        switch (TRANSPORT) {
+        switch (currentTransport()) {
             case EPOLL:
                 bootstrap.channelFactory(EpollServerSocketChannel::new);
                 break;

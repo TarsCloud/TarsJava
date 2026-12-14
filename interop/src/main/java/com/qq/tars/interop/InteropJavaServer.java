@@ -15,23 +15,12 @@
  */
 package com.qq.tars.interop;
 
-import com.qq.tars.client.CommunicatorConfig;
-import com.qq.tars.common.support.Endpoint;
 import com.qq.tars.common.support.Holder;
 import com.qq.tars.interop.gen.interopapp.Color;
 import com.qq.tars.interop.gen.interopapp.ComplexPayload;
 import com.qq.tars.interop.gen.interopapp.InteropServiceServant;
 import com.qq.tars.interop.gen.interopapp.NestedItem;
-import com.qq.tars.rpc.netty.NettyTransporterFactory;
-import com.qq.tars.rpc.netty.NettyTransporterServer;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
-import com.qq.tars.server.apps.BaseAppContext;
-import com.qq.tars.server.config.ConfigurationManager;
-import com.qq.tars.server.config.ServantAdapterConfig;
-import com.qq.tars.server.config.ServerConfig;
-import com.qq.tars.server.core.AppContextManager;
-import com.qq.tars.server.core.ServantHomeSkeleton;
-import com.qq.tars.server.core.TarsServantProcessor;
+import com.qq.tars.server.core.TarsNativeServer;
 
 import java.util.Collections;
 import java.util.List;
@@ -40,8 +29,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Standalone TarsJava server implementing {@code InteropApp.InteropServer.InteropObj}
- * for the 4-language (C++, Rust, Java, Go) interoperability test suite.
+ * Standalone zero-reflection TarsJava server implementing {@code InteropApp.InteropServer.InteropObj}
+ * via {@link TarsNativeServer} for the 4-language (C++, Rust, Java, Go) interoperability test suite.
  */
 public class InteropJavaServer {
 
@@ -141,44 +130,26 @@ public class InteropJavaServer {
         String host = hostPort.substring(0, idx);
         int port = Integer.parseInt(hostPort.substring(idx + 1));
 
-        InteropServiceImpl impl = new InteropServiceImpl();
-        AnalystManager.getInstance().registry("", InteropServiceServant.class, SERVANT_OBJ);
-
-        Endpoint endpoint = new Endpoint("tcp", host, port, 60000, 0, 0, null);
-        ServerConfig serverConfig = new ServerConfig();
-        serverConfig.setApplication("InteropApp");
-        serverConfig.setServerName("InteropServer");
-        serverConfig.setLocal(endpoint);
-        serverConfig.setCommunicatorConfig(new CommunicatorConfig());
-        ConfigurationManager.getInstance().setServerConfig(serverConfig);
-
-        ServantAdapterConfig adapterConfig = ServantAdapterConfig.makeServantAdapterConfig(endpoint, SERVANT_OBJ, serverConfig);
-        serverConfig.getServantAdapterConfMap().put(SERVANT_OBJ, adapterConfig);
-
-        ServantHomeSkeleton skeleton = new ServantHomeSkeleton(SERVANT_OBJ, impl, InteropServiceServant.class, 0);
-        BaseAppContext appContext = new BaseAppContext() {
-            @Override
-            protected void loadServants() {
-            }
-        };
-        appContext.skeletonMap.put(SERVANT_OBJ, skeleton);
-        skeleton.setAppContext(appContext);
-        AppContextManager.getInstance().setAppContext(appContext);
-
-        NettyTransporterServer server = (NettyTransporterServer) new NettyTransporterFactory()
-                .getTransporterServer(adapterConfig, new TarsServantProcessor());
-        server.bind();
-        int boundPort = server.getLocalAddress().getPort();
-
         CountDownLatch shutdownLatch = new CountDownLatch(1);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            server.stop();
-            shutdownLatch.countDown();
-        }, "interop-java-server-shutdown"));
+        try (TarsNativeServer server = TarsNativeServer.builder()
+                .app("InteropApp")
+                .server("InteropServer")
+                .bind(host, port)
+                .shutdownHook(false)
+                .servant(SERVANT_OBJ, new InteropServiceImpl())
+                .build()
+                .start()) {
+            int boundPort = server.getBoundPort();
 
-        System.out.println("READY " + host + ":" + boundPort);
-        System.out.flush();
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                server.stop();
+                shutdownLatch.countDown();
+            }, "interop-java-server-shutdown"));
 
-        shutdownLatch.await();
+            System.out.println("READY " + host + ":" + boundPort);
+            System.out.flush();
+
+            shutdownLatch.await();
+        }
     }
 }

@@ -19,7 +19,6 @@ package com.qq.tars.client.rpc;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
-import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
@@ -70,14 +69,7 @@ public class Utils {
     }
 
     public static InputStream loadConfigFile(String resource, Class<?> clazz) {
-        ClassLoader classLoader = null;
-        try {
-            Method method = Thread.class.getMethod("getContextClassLoader");
-            classLoader = (ClassLoader) method.invoke(Thread.currentThread());
-        } catch (Exception e) {
-            System.out.println("loadConfigFile error: ");
-            e.printStackTrace();
-        }
+        ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
         if (classLoader == null) {
             classLoader = clazz.getClassLoader();
         }

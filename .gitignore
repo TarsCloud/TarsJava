@@ -2,11 +2,11 @@
 *.ipr
 *.iml
 *.iws
-target/
 .gradle/
 **/build/
 *.jar
-!.mvn/wrapper/*
+!gradle/wrapper/gradle-wrapper.jar
+!tools/tarsc-bin/**
 .settings/
 .project
 .classpath

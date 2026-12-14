@@ -18,19 +18,16 @@ package com.qq.tars.rpc.netty;
 import com.qq.tars.client.rpc.ProtocolException;
 import com.qq.tars.client.rpc.TicketFeature;
 import com.qq.tars.common.support.Holder;
-import com.qq.tars.protocol.annotation.Servant;
 import com.qq.tars.protocol.tars.TarsInputStream;
 import com.qq.tars.protocol.tars.TarsOutputStream;
 import com.qq.tars.protocol.tars.TarsStructBase;
-import com.qq.tars.protocol.tars.annotation.TarsHolder;
-import com.qq.tars.protocol.tars.annotation.TarsMethodParameter;
-import com.qq.tars.protocol.tars.annotation.TarsStruct;
-import com.qq.tars.protocol.tars.annotation.TarsStructProperty;
 import com.qq.tars.protocol.tars.exc.TarsDecodeException;
 import com.qq.tars.protocol.util.TarsHelper;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsDispatchableServant;
+import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
@@ -39,7 +36,7 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderException;
 import org.junit.Test;
 
-import java.lang.reflect.Method;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -59,22 +56,41 @@ import static org.junit.Assert.fail;
  */
 public class TarsCodecAndFramingTest {
 
-    @TarsStruct
-    public static class SampleStruct {
-        @TarsStructProperty(order = 0, isRequire = true)
+    public static class SampleStruct extends TarsStructBase {
+        private static final SampleStruct CACHE_CHILD = new SampleStruct();
+
         public int id = 0;
-
-        @TarsStructProperty(order = 1, isRequire = false)
         public int optInt = 42;
-
-        @TarsStructProperty(order = 2, isRequire = false)
         public String optStr = "tars-default";
-
-        @TarsStructProperty(order = 3, isRequire = false)
         public boolean optBool = true;
-
-        @TarsStructProperty(order = 4, isRequire = false)
         public SampleStruct child = null;
+
+        @Override
+        public TarsStructBase newInit() {
+            return new SampleStruct();
+        }
+
+        @Override
+        public void writeTo(TarsOutputStream os) {
+            os.write(this.id, 0);
+            os.write(this.optInt, 1);
+            if (this.optStr != null) {
+                os.write(this.optStr, 2);
+            }
+            os.write(this.optBool, 3);
+            if (this.child != null) {
+                os.write(this.child, 4);
+            }
+        }
+
+        @Override
+        public void readFrom(TarsInputStream is) {
+            this.id = is.read(this.id, 0, true);
+            this.optInt = is.read(this.optInt, 1, false);
+            this.optStr = is.read(this.optStr, 2, false);
+            this.optBool = is.read(this.optBool, 3, false);
+            this.child = (SampleStruct) is.read(CACHE_CHILD, 4, false);
+        }
     }
 
     private static TarsServantResponse sampleResponse(byte[] payload) {
@@ -373,9 +389,42 @@ public class TarsCodecAndFramingTest {
         }
     }
 
-    @Servant
-    public interface ZeroCopyEchoServant {
-        String echo(@TarsMethodParameter(name = "msg") String msg, @TarsHolder(name = "len") Holder<Integer> len);
+    public interface ZeroCopyEchoServant extends TarsDispatchableServant {
+        String echo(String msg, Holder<Integer> len);
+
+        @Override
+        default TarsServantDispatcher<ZeroCopyEchoServant> _tarsDispatcher() {
+            return new TarsServantDispatcher<ZeroCopyEchoServant>() {
+                @Override
+                public Class<ZeroCopyEchoServant> apiClass() {
+                    return ZeroCopyEchoServant.class;
+                }
+
+                @Override
+                public ZeroCopyEchoServant servantImpl() {
+                    return ZeroCopyEchoServant.this;
+                }
+
+                @Override
+                public TarsBodyWriter dispatch(TarsServantRequest req, TarsInputStream bodyIn,
+                                               TarsServantResponse resp, Charset charset) {
+                    if (!"echo".equals(req.getFunctionName())) {
+                        return TarsServantDispatcher.NO_FUNC;
+                    }
+                    String msg = bodyIn.readString(1, false);
+                    Holder<Integer> len = new Holder<>(bodyIn.read(0, 2, false));
+                    final String ret = ZeroCopyEchoServant.this.echo(msg, len);
+                    return os -> {
+                        if (ret != null) {
+                            os.write(ret, 0);
+                        }
+                        if (len.value != null) {
+                            os.write(len.value.intValue(), 2);
+                        }
+                    };
+                }
+            };
+        }
     }
 
     @Test
@@ -412,15 +461,17 @@ public class TarsCodecAndFramingTest {
     }
 
     @Test
-    public void testZeroCopyRequestAndResponseDecodeFromPooledDirectByteBuf() throws Exception {
+    public void testZeroCopyRequestAndResponseDecodeFromPooledDirectByteBuf() throws Throwable {
         String servantObj = "ZeroCopyApp.ZeroCopyServer.EchoObj";
-        AnalystManager.getInstance().registry(ZeroCopyEchoServant.class, servantObj);
-        AnalystManager.getInstance().registry("", ZeroCopyEchoServant.class, servantObj);
-        Method echoMethod = ZeroCopyEchoServant.class.getMethod("echo", String.class, Holder.class);
+        ZeroCopyEchoServant impl = (msg, len) -> {
+            len.setValue(msg.length());
+            return "ok:" + msg;
+        };
+        TarsServantDispatcher<?> dispatcher = impl._tarsDispatcher();
 
         TarsEncoder encoder = new TarsEncoder(StandardCharsets.UTF_8);
 
-        // 1. Encode Request and decode from pooled Direct ByteBuf on server side
+        // 1. Encode Request with TarsBodyWriter and decode from pooled Direct ByteBuf on server side
         Holder<Integer> clientLenHolder = new Holder<>();
         TarsServantRequest outReq = new TarsServantRequest();
         outReq.setVersion(TarsHelper.VERSION);
@@ -429,8 +480,12 @@ public class TarsCodecAndFramingTest {
         outReq.setServantName(servantObj);
         outReq.setFunctionName("echo");
         outReq.setApi(ZeroCopyEchoServant.class);
-        outReq.setMethodInfo(AnalystManager.getInstance().getMethodMap(ZeroCopyEchoServant.class).get(echoMethod));
-        outReq.setMethodParameters(new Object[]{"hello-zero-copy-直接内存", clientLenHolder});
+        outReq.setBodyWriter(os -> os.write("hello-zero-copy-直接内存", 1));
+        outReq.setBodyReader(is -> {
+            String ret = is.readString(0, false);
+            clientLenHolder.setValue(is.read(0, 2, false));
+            return ret;
+        });
         outReq.setTimeout(5000);
 
         ByteBuf encodedReq = encoder.encodeRequest(UnpooledByteBufAllocator.DEFAULT, outReq);
@@ -442,31 +497,38 @@ public class TarsCodecAndFramingTest {
         }
 
         EmbeddedChannel serverChannel = new EmbeddedChannel(new TarsDecoder(StandardCharsets.UTF_8, true, false));
+        TarsServantRequest decodedReq = null;
         try {
             assertTrue(serverChannel.writeInbound(directReqBuf));
-            assertEquals("pooled direct request ByteBuf must be fully released after decode", 0, directReqBuf.refCnt());
 
-            TarsServantRequest decodedReq = serverChannel.readInbound();
+            decodedReq = serverChannel.readInbound();
             assertNotNull(decodedReq);
             assertEquals(TarsHelper.SERVERSUCCESS, decodedReq.getRet());
             assertEquals("echo", decodedReq.getFunctionName());
-            assertEquals("hello-zero-copy-直接内存", decodedReq.getMethodParameters()[0]);
             assertNull("normal Tars v1 request decode must not copy sBuffer into request.data", decodedReq.getData());
             assertNull("decoded request must not retain borrowed ByteBuf inputStream", decodedReq.getInputStream());
+            assertNotNull("zero-copy retained direct bodyBuffer expected", decodedReq.getBodyBuffer());
+            assertTrue("bodyBuffer must stay direct without heap copy", decodedReq.getBodyBuffer().isDirect());
 
-            // 2. Encode Response and decode from pooled Direct ByteBuf on client side
-            @SuppressWarnings("unchecked")
-            Holder<Integer> serverLenHolder = (Holder<Integer>) decodedReq.getMethodParameters()[1];
-            serverLenHolder.setValue(20);
-
+            // Dispatch zero-copy directly from retained direct ByteBuf slice and release it
             TarsServantResponse outRsp = new TarsServantResponse(outReq.getRequestId());
             outRsp.setVersion(TarsHelper.VERSION);
             outRsp.setPacketType(TarsHelper.NORMAL);
             outRsp.setMessageType(TarsHelper.MESSAGETYPENULL);
             outRsp.setRet(TarsHelper.SERVERSUCCESS);
             outRsp.setRequest(decodedReq);
-            outRsp.setResult("ok:hello-zero-copy-直接内存");
+            TarsBodyWriter rspWriter;
+            try {
+                TarsInputStream bodyIn = TarsInputStream.fromSlice(decodedReq.getBodyBuffer());
+                bodyIn.setServerEncoding(StandardCharsets.UTF_8);
+                rspWriter = dispatcher.dispatch(decodedReq, bodyIn, outRsp, StandardCharsets.UTF_8);
+            } finally {
+                decodedReq.releaseBody();
+            }
+            assertEquals("pooled direct request ByteBuf must be fully released after dispatch", 0, directReqBuf.refCnt());
+            outRsp.setBodyWriter(rspWriter);
 
+            // 2. Encode Response with TarsBodyWriter and decode from pooled Direct ByteBuf on client side
             ByteBuf encodedRsp = encoder.encodeResponse(UnpooledByteBufAllocator.DEFAULT, outRsp);
             ByteBuf directRspBuf = PooledByteBufAllocator.DEFAULT.directBuffer(encodedRsp.readableBytes());
             try {
@@ -493,6 +555,9 @@ public class TarsCodecAndFramingTest {
                 clientChannel.finishAndReleaseAll();
             }
         } finally {
+            if (decodedReq != null) {
+                decodedReq.releaseBody();
+            }
             serverChannel.finishAndReleaseAll();
         }
     }

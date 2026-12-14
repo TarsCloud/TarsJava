@@ -13,15 +13,29 @@
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-
 package com.qq.tars.quickstart.server.testapp.impl;
 
+import com.qq.tars.common.support.Holder;
 import com.qq.tars.quickstart.server.testapp.HelloServant;
+import com.qq.tars.quickstart.server.testapp.TestInfo;
+import com.qq.tars.quickstart.server.testapp.TestInfoEx;
+
+import java.util.Collections;
 
 public class HelloServantImpl implements HelloServant {
 
     @Override
     public String hello(int no, String name) {
         return String.format("hello no=%s, name=%s, time=%s", no, name, System.currentTimeMillis());
+    }
+
+    @Override
+    public int helloJson(TestInfo tie, Holder<TestInfoEx> otie) {
+        TestInfoEx ex = new TestInfoEx();
+        ex.setBi(tie);
+        ex.setVbi(tie != null ? Collections.singletonList(tie) : Collections.emptyList());
+        ex.setMbi(tie != null ? Collections.singletonMap("item", tie) : Collections.emptyMap());
+        otie.setValue(ex);
+        return 0;
     }
 }

@@ -15,14 +15,14 @@ slf4j = "2.0.17"
 # Logging
 logback = "1.5.32"
 
-# Spring
-spring = "7.0.5"
-spring-boot = "4.0.3"
+# Spring (Spring Boot 4.2.0 / Spring Framework 7.1.0)
+spring = "7.1.0"
+spring-boot = "4.2.0"
 
-# Spring Cloud
-eureka-client = "2.0.5"
-spring-cloud-netflix-eureka = "5.0.1"
-spring-cloud-commons = "5.0.1"
+# Spring Cloud (2026.0.0 compatible with Spring Boot 4.2.0)
+eureka-client = "2.0.6"
+spring-cloud-netflix-eureka = "5.1.0"
+spring-cloud-commons = "5.1.0"
 
 # Tracing
 brave = "6.3.0"
@@ -40,6 +40,7 @@ commons-compress = "1.28.0"
 
 # Testing
 junit = "4.13.2"
+junit-jupiter = "6.1.3"
 hamcrest = "1.3"
 assertj = "3.27.7"
 
@@ -52,18 +53,11 @@ httpcore = "4.4.16"
 # Jakarta
 jakarta-annotation = "3.0.0"
 
-# ANTLR (for tars-gradle-plugin)
-antlr = "3.5.3"
-
-# Plexus
-plexus-utils = "4.0.2"
-plexus-interpolation = "1.29"
-
 # Misc
 jsr305 = "3.0.2"
 
-# GraalVM
-graalvm-native = "0.10.6"
+# GraalVM Native Build Tools
+graalvm-native = "1.1.21"
 
 [libraries]
 # Netty
@@ -79,9 +73,13 @@ slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 
 # Spring Boot
+spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
 spring-boot-starter = { module = "org.springframework.boot:spring-boot-starter", version.ref = "spring-boot" }
+spring-boot-autoconfigure = { module = "org.springframework.boot:spring-boot-autoconfigure", version.ref = "spring-boot" }
 spring-boot-configuration-processor = { module = "org.springframework.boot:spring-boot-configuration-processor", version.ref = "spring-boot" }
 spring-boot-starter-web = { module = "org.springframework.boot:spring-boot-starter-web", version.ref = "spring-boot" }
+spring-boot-starter-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc", version.ref = "spring-boot" }
+spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test", version.ref = "spring-boot" }
 
 # Spring Cloud
 eureka-client = { module = "com.netflix.eureka:eureka-client", version.ref = "eureka-client" }
@@ -114,15 +112,9 @@ jakarta-annotation-api = { module = "jakarta.annotation:jakarta.annotation-api",
 
 # Testing
 junit = { module = "junit:junit", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit-jupiter" }
 hamcrest-all = { module = "org.hamcrest:hamcrest-all", version.ref = "hamcrest" }
 assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
-
-# ANTLR
-antlr = { module = "org.antlr:antlr", version.ref = "antlr" }
-
-# Plexus
-plexus-utils = { module = "org.codehaus.plexus:plexus-utils", version.ref = "plexus-utils" }
-plexus-interpolation = { module = "org.codehaus.plexus:plexus-interpolation", version.ref = "plexus-interpolation" }
 
 # Misc
 jsr305 = { module = "com.google.code.findbugs:jsr305", version.ref = "jsr305" }
@@ -132,4 +124,5 @@ tracing = ["zipkin-sender-kafka", "zipkin-sender-urlconnection", "brave-opentrac
 commons = ["commons-lang", "commons-io", "commons-codec", "commons-cli", "commons-compress"]
 
 [plugins]
+spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
 graalvm-native = { id = "org.graalvm.buildtools.native", version.ref = "graalvm-native" }

@@ -56,7 +56,7 @@ public class NodeHelper {
             if (StringUtils.isEmpty(node)) {
                 return;
             }
-            ServerFPrx nodePrx = communicator.stringToProxy(ServerFPrx.class, node);
+            ServerFPrx nodePrx = communicator.stringToProxy(ServerFPrx.PROXY, node);
             nodePrx.promise_keepAlive(si);
         } catch (Throwable t) {
             omLogger.log(Level.SEVERE, "NodeHelper|keepAlive|error", t);
@@ -72,7 +72,7 @@ public class NodeHelper {
             if (StringUtils.isEmpty(node)) {
                 return;
             }
-            ServerFPrx nodePrx = communicator.stringToProxy(ServerFPrx.class, node);
+            ServerFPrx nodePrx = communicator.stringToProxy(ServerFPrx.PROXY, node);
             nodePrx.promise_reportVersion(si.application, si.serverName, version);
         } catch (Throwable t) {
             omLogger.log(Level.SEVERE, "NodeHelper|reportVersion|error", t);

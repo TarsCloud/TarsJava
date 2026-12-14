@@ -19,13 +19,9 @@ public class TarsServerFilterChain extends AbstractFilterChain<ServantHomeSkelet
     }
 
     @Override
-    protected void doRealInvoke(Request request, Response response)
-            throws Throwable {
-        if (request instanceof TarsServantRequest && target != null) {
-            TarsServantRequest tarsServantRequest = (TarsServantRequest) request;
-            Object value = target.invoke(tarsServantRequest.getMethodInfo().getMethod(), tarsServantRequest.getMethodParameters());
-            TarsServantResponse tarsServantResponse = (TarsServantResponse) response;
-            tarsServantResponse.setResult(value);
+    protected void doRealInvoke(Request request, Response response) throws Throwable {
+        if (request instanceof TarsServantRequest && response instanceof TarsServantResponse && target != null) {
+            TarsServantProcessor.dispatchToSkeleton(target, (TarsServantRequest) request, (TarsServantResponse) response);
         }
     }
 
@@ -37,10 +33,8 @@ public class TarsServerFilterChain extends AbstractFilterChain<ServantHomeSkelet
     @Override
     public CompletableFuture<Response> doFilter(Request request) throws Throwable {
         if (request instanceof TarsServantRequest && target != null) {
-            TarsServantRequest tarsServantRequest = (TarsServantRequest) request;
-            Object value = target.invoke(tarsServantRequest.getMethodInfo().getMethod(), tarsServantRequest.getMethodParameters());
             TarsServantResponse tarsServantResponse = new TarsServantResponse(request.getRequestId());
-            tarsServantResponse.setResult(value);
+            TarsServantProcessor.dispatchToSkeleton(target, (TarsServantRequest) request, tarsServantResponse);
             return CompletableFuture.completedFuture(tarsServantResponse);
         } else {
             throw new RuntimeException("[Tars] invoke error!");

@@ -19,7 +19,6 @@ package com.qq.tars.server.core;
 import com.qq.tars.client.Communicator;
 import com.qq.tars.client.CommunicatorConfig;
 import com.qq.tars.client.CommunicatorFactory;
-import com.qq.tars.common.util.BeanAccessor;
 import com.qq.tars.server.config.ConfigurationManager;
 import com.qq.tars.server.config.ServerConfig;
 import com.qq.tars.support.om.OmServiceMngr;
@@ -88,7 +87,7 @@ public class Server {
     private void initCommunicator() {
         CommunicatorConfig config = ConfigurationManager.getInstance().getServerConfig().getCommunicatorConfig();
         Communicator communicator = CommunicatorFactory.getInstance().getCommunicator(config);
-        BeanAccessor.setBeanValue(CommunicatorFactory.getInstance(), "communicator", communicator);
+        CommunicatorFactory.getInstance().setCommunicator(communicator);
     }
 
     private void loadServerConfig() {

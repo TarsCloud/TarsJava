@@ -21,12 +21,14 @@ import com.qq.tars.rpc.common.InvokeContext;
 import com.qq.tars.rpc.common.Invoker;
 
 import java.io.Serializable;
-import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
 @SuppressWarnings("serial")
 public class ServantInvokeContext implements InvokeContext, Serializable {
+    private static final Object[] EMPTY_ARGS = new Object[0];
+    private static final Class<?>[] EMPTY_PARAM_TYPES = new Class<?>[0];
+
     private Invoker<?> invoker;
     private String methodName;
     private Object[] arguments;
@@ -36,14 +38,15 @@ public class ServantInvokeContext implements InvokeContext, Serializable {
     private final boolean isNormal;
     private Map<String, String> attachments;
 
-    public ServantInvokeContext(Method method, Object[] arguments, Map<String, String> attachments) {
-        this(method, arguments, attachments, null);
+    public ServantInvokeContext(String methodName, Map<String, String> attachments) {
+        this(methodName, EMPTY_ARGS, EMPTY_PARAM_TYPES, attachments, null);
     }
 
-    public ServantInvokeContext(Method method, Object[] arguments, Map<String, String> attachments, Invoker<?> invoker) {
+    public ServantInvokeContext(String methodName, Object[] arguments, Class<?>[] parameterTypes,
+                                Map<String, String> attachments, Invoker<?> invoker) {
         this.setInvoker(invoker);
-        this.setMethodName(method.getName());
-        this.setParameterTypes(method.getParameterTypes());
+        this.setMethodName(methodName);
+        this.setParameterTypes(parameterTypes);
         this.setArguments(arguments);
         this.setAttachments(attachments);
 
@@ -52,7 +55,7 @@ public class ServantInvokeContext implements InvokeContext, Serializable {
         }
         this.isAsync = TarsHelper.isAsync(methodName);
         this.isPromiseFuture = TarsHelper.isPromiseFuture(methodName);
-        this.isNormal = !this.isAsync && !this.isPromiseFuture ? Boolean.TRUE : Boolean.FALSE;
+        this.isNormal = !this.isAsync && !this.isPromiseFuture;
     }
 
     public boolean isAsync() {
@@ -63,26 +66,32 @@ public class ServantInvokeContext implements InvokeContext, Serializable {
         return isPromiseFuture;
     }
 
+    @Override
     public Invoker<?> getInvoker() {
         return invoker;
     }
 
+    @Override
     public void setInvoker(Invoker<?> invoker) {
         this.invoker = invoker;
     }
 
+    @Override
     public String getMethodName() {
         return methodName;
     }
 
+    @Override
     public Class<?>[] getParameterTypes() {
         return parameterTypes;
     }
 
+    @Override
     public Object[] getArguments() {
         return arguments;
     }
 
+    @Override
     public Map<String, String> getAttachments() {
         return attachments;
     }
@@ -92,11 +101,11 @@ public class ServantInvokeContext implements InvokeContext, Serializable {
     }
 
     public void setParameterTypes(Class<?>[] parameterTypes) {
-        this.parameterTypes = parameterTypes == null ? new Class<?>[0] : parameterTypes;
+        this.parameterTypes = parameterTypes == null ? EMPTY_PARAM_TYPES : parameterTypes;
     }
 
     public void setArguments(Object[] arguments) {
-        this.arguments = arguments == null ? new Object[0] : arguments;
+        this.arguments = arguments == null ? EMPTY_ARGS : arguments;
     }
 
     public void setAttachments(Map<String, String> attachments) {
@@ -126,10 +135,12 @@ public class ServantInvokeContext implements InvokeContext, Serializable {
         }
     }
 
+    @Override
     public Object getAttachment(String key) {
         return attachments.get(key);
     }
 
+    @Override
     public Object getAttachment(String key, String defaultValue) {
         Object value = attachments.get(key);
         if (value == null) {

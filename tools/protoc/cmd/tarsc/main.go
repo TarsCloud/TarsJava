@@ -74,7 +74,7 @@ type langInfo struct {
 // 支持的语言详细信息
 var languages = []langInfo{
 	{name: "go", displayName: "Go", description: "Go 语言代码", fileExt: ".go", aliases: []string{"golang"}},
-	{name: "java", displayName: "Java", description: "Java 代码 (Prx/Servant/Callback)", fileExt: ".java"},
+	{name: "java", displayName: "Java", description: "Java 代码 (Prx/PrxProxy/Callback/Servant/Dispatcher)", fileExt: ".java"},
 	{name: "cpp", displayName: "C++", description: "C++ 代码", fileExt: ".h/.cpp", aliases: []string{"c++"}},
 	{name: "python", displayName: "Python", description: "Python 代码", fileExt: ".py", aliases: []string{"py"}},
 	{name: "typescript", displayName: "TypeScript", description: "TypeScript 代码 (类型/客户端/服务端)", fileExt: ".ts", aliases: []string{"ts"}},
@@ -111,6 +111,7 @@ var (
 	outputs           outputFlags
 	includeFlags      outputFlags
 	javaPackagePrefix = flag.String("java-package-prefix", "", "")
+	javaPackage       = flag.String("java-package", "", "")
 	javaMode          = flag.String("java-mode", "all", "")
 	javaServant       = flag.Bool("java-servant", false, "")
 	showVersion       = flag.Bool("version", false, "")
@@ -245,6 +246,7 @@ func printUsage() {
 	fmt.Fprintf(w, "  --out=<语言>:<目录>        同 -o\n")
 	fmt.Fprintf(w, "  -I <路径>                  指定 include 搜索路径 (可多次使用或用 ; 分隔)\n")
 	fmt.Fprintf(w, "  --java-package-prefix=<p>  Java 生成代码包名前缀 (如 com.qq.tars.demo.)\n")
+	fmt.Fprintf(w, "  --java-package=<pkg>       Java 生成代码精确包名覆盖 (不追加模块名, 如 com.qq.tars.support.admin)\n")
 	fmt.Fprintf(w, "  --java-mode=<mode>         Java 接口生成模式: all | servant | client (默认 all)\n")
 	fmt.Fprintf(w, "  --java-servant             等同于 --java-mode=servant\n")
 	fmt.Fprintf(w, "  -v                         显示详细处理信息\n")
@@ -555,6 +557,9 @@ func generateForLang(lang, outDir string, document interface{}, baseName string,
 		if *javaPackagePrefix != "" {
 			gen.SetPackagePrefix(*javaPackagePrefix)
 		}
+		if *javaPackage != "" {
+			gen.SetPackageName(*javaPackage)
+		}
 		mode := *javaMode
 		if *javaServant {
 			mode = java.ModeServant
@@ -566,11 +571,11 @@ func generateForLang(lang, outDir string, document interface{}, baseName string,
 			return 0, fmt.Errorf("生成 Java 代码失败: %w", err)
 		}
 		// Java 每个 struct/enum/interface 生成独立文件
-		ifaceMultiplier := 3
+		ifaceMultiplier := 5 // Prx, PrxProxy, PrxCallback, Servant, ServantDispatcher
 		if mode == java.ModeServant {
-			ifaceMultiplier = 1
+			ifaceMultiplier = 2 // Servant, ServantDispatcher
 		} else if mode == java.ModeClient {
-			ifaceMultiplier = 2
+			ifaceMultiplier = 3 // Prx, PrxProxy, PrxCallback
 		}
 		estimatedFiles = st.structs + st.enums + st.interfaces*ifaceMultiplier
 		if st.consts > 0 {

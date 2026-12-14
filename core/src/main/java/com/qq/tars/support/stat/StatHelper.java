@@ -44,7 +44,7 @@ public final class StatHelper {
         StatFPrx prx = null;
         String stat = communicator.getCommunicatorConfig().getStat();
         if (!StringUtils.isEmpty(stat)) {
-            prx = communicator.stringToProxy(StatFPrx.class, communicator.getCommunicatorConfig().getStat());
+            prx = communicator.stringToProxy(StatFPrx.PROXY, communicator.getCommunicatorConfig().getStat());
         }
         return prx;
     }

@@ -13,108 +13,58 @@
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-
 package com.qq.tars.spring.bean;
 
 import com.qq.tars.client.Communicator;
-import com.qq.tars.client.CommunicatorConfig;
 import com.qq.tars.client.CommunicatorFactory;
-import com.qq.tars.client.ServantProxyConfig;
-import com.qq.tars.common.util.BeanAccessor;
-import com.qq.tars.common.util.StringUtils;
-import com.qq.tars.protocol.annotation.Servant;
 import com.qq.tars.register.RegisterHandler;
 import com.qq.tars.register.RegisterManager;
-import com.qq.tars.server.config.ConfigurationManager;
-import com.qq.tars.spring.annotation.TarsClient;
+import com.qq.tars.spring.client.TarsClientInjectionPostProcessor;
 import com.qq.tars.spring.config.TarsClientProperties;
 import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.InitializingBean;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.config.BeanPostProcessor;
-import org.springframework.context.ApplicationContext;
-import org.springframework.context.ApplicationContextAware;
-import org.springframework.core.annotation.AnnotationUtils;
-import org.springframework.util.ReflectionUtils;
+import org.springframework.beans.factory.ObjectProvider;
 
-import java.lang.reflect.Field;
+/**
+ * Spring Cloud Tars client post-processor extending {@link TarsClientInjectionPostProcessor}.
+ *
+ * <p>Uses {@link CommunicatorFactory#setCommunicator(Communicator)} directly (no {@code BeanAccessor}
+ * or {@code sun.misc.Unsafe}) and delegates {@code @TarsClient} injection to the starter's
+ * zero-reflection AOT-capable {@link TarsClientInjectionPostProcessor}.
+ */
+public class TarsClientBeanPostProcessor extends TarsClientInjectionPostProcessor implements InitializingBean {
 
-public class TarsClientBeanPostProcessor implements BeanPostProcessor, InitializingBean, ApplicationContextAware {
-
-    @Autowired
-    private TarsClientProperties clientProperties;
-
-    private Communicator communicator;
-
-    private ApplicationContext applicationContext;
+    private final TarsClientProperties clientProperties;
+    private final ObjectProvider<RegisterHandler> registerHandlerProvider;
 
     public TarsClientBeanPostProcessor() {
+        this(null, null);
+    }
+
+    public TarsClientBeanPostProcessor(
+            TarsClientProperties clientProperties,
+            ObjectProvider<RegisterHandler> registerHandlerProvider) {
+        this.clientProperties = clientProperties;
+        this.registerHandlerProvider = registerHandlerProvider;
     }
 
     @Override
-    public void afterPropertiesSet() throws Exception {
-        try {
-            RegisterManager.getInstance().setHandler(applicationContext.getBean(RegisterHandler.class));
-        } catch (Exception e) {
+    public void setBeanFactory(BeanFactory beanFactory) throws BeansException {
+        super.setBeanFactory(beanFactory);
+    }
+
+    @Override
+    public void afterPropertiesSet() {
+        if (registerHandlerProvider != null) {
+            RegisterHandler handler = registerHandlerProvider.getIfAvailable();
+            if (handler != null) {
+                RegisterManager.getInstance().setHandler(handler);
+            }
         }
-        communicator = CommunicatorFactory.getInstance().getCommunicator(clientProperties);
-        BeanAccessor.setBeanValue(CommunicatorFactory.getInstance(), "communicator", communicator);
-    }
-
-    @Override
-    public Object postProcessBeforeInitialization(Object bean, String beanName) throws BeansException {
-        Class clazz = bean.getClass();
-        processFields(bean, clazz.getDeclaredFields());
-        return bean;
-    }
-
-    @Override
-    public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
-        return bean;
-    }
-
-    private void processFields(Object bean, Field[] declaredFields) {
-        for (Field field : declaredFields) {
-            TarsClient annotation = AnnotationUtils.getAnnotation(field, TarsClient.class);
-            if (annotation == null) {
-                continue;
-            }
-
-            if (field.getType().getAnnotation(Servant.class) == null) {
-                throw new RuntimeException("[TARS] autoware client failed: target field is not  tars  client");
-            }
-
-            String objName = annotation.name();
-
-            if (StringUtils.isEmpty(annotation.value())) {
-                throw new RuntimeException("[TARS] autoware client failed: objName is empty");
-            }
-
-            ServantProxyConfig config = new ServantProxyConfig(objName);
-            CommunicatorConfig communicatorConfig = ConfigurationManager.getInstance().getServerConfig().getCommunicatorConfig();
-            config.setModuleName(communicatorConfig.getModuleName(), communicatorConfig.isEnableSet(), communicatorConfig.getSetDivision());
-            config.setEnableSet(annotation.enableSet());
-            config.setSetDivision(annotation.setDivision());
-            if (StringUtils.isNotEmpty(annotation.setDivision())) {
-                config.setEnableSet(true);
-                config.setSetDivision(annotation.setDivision());
-            }
-            config.setConnections(annotation.connections());
-            config.setConnectTimeout(annotation.connectTimeout());
-            config.setSyncTimeout(annotation.syncTimeout());
-            config.setAsyncTimeout(annotation.asyncTimeout());
-            config.setTcpNoDelay(annotation.tcpNoDelay());
-            config.setCharsetName(annotation.charsetName());
-
-            Object proxy = communicator.stringToProxy(field.getType(), config);
-
-            ReflectionUtils.makeAccessible(field);
-            ReflectionUtils.setField(field, bean, proxy);
+        if (clientProperties != null) {
+            Communicator communicator = CommunicatorFactory.getInstance().getCommunicator(clientProperties);
+            CommunicatorFactory.getInstance().setCommunicator(communicator);
         }
-    }
-
-    @Override
-    public void setApplicationContext(ApplicationContext applicationContext) throws BeansException {
-        this.applicationContext = applicationContext;
     }
 }

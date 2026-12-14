@@ -194,7 +194,7 @@ public class CrossLanguageInteropTest {
         String osPart = os.contains("mac") || os.contains("darwin") ? "darwin" : (os.contains("win") ? "windows" : "linux");
         String archPart = (arch.equals("aarch64") || arch.equals("arm64")) ? "arm64" : "amd64";
         String binName = osPart.equals("windows") ? "tarsc.exe" : "tarsc";
-        Path candidate = repoRoot.resolve("tools/tars-maven-plugin/src/main/resources/bin/" + osPart + "-" + archPart + "/" + binName);
+        Path candidate = repoRoot.resolve("tools/tarsc-bin/" + osPart + "-" + archPart + "/" + binName);
         if (Files.isRegularFile(candidate)) {
             candidate.toFile().setExecutable(true);
             return candidate;
@@ -423,11 +423,13 @@ public class CrossLanguageInteropTest {
 
         List<ServerHandle> servers = new ArrayList<>();
         try {
-            // 3a. Java server
+            // 3a. Java server (supports optional native-image binary via TARS_JAVA_SERVER_BIN)
             Path javaLog = runtimeDir.resolve("java_server.log");
-            Process javaProc = spawnLogged(Arrays.asList(
-                    javaBin, "-cp", classpath, InteropJavaServer.class.getName(), "127.0.0.1:" + javaPort
-            ), javaLog);
+            String javaServerBin = System.getenv("TARS_JAVA_SERVER_BIN");
+            List<String> javaServerCmd = (javaServerBin != null && !javaServerBin.isEmpty())
+                    ? Arrays.asList(javaServerBin, "127.0.0.1:" + javaPort)
+                    : Arrays.asList(javaBin, "-cp", classpath, InteropJavaServer.class.getName(), "127.0.0.1:" + javaPort);
+            Process javaProc = spawnLogged(javaServerCmd, javaLog);
             ServerHandle javaServer = new ServerHandle("Java", javaPort, javaProc, javaLog);
             servers.add(javaServer);
 
@@ -525,8 +527,12 @@ public class CrossLanguageInteropTest {
                     javaPort, rustPort, goPort, cppPort);
 
             // 4. Run ALL 4x4 = 16 cross-language RPC matrix pairs
+            String javaClientBin = System.getenv("TARS_JAVA_CLIENT_BIN");
+            List<String> javaClientCmd = (javaClientBin != null && !javaClientBin.isEmpty())
+                    ? Arrays.asList(javaClientBin)
+                    : Arrays.asList(javaBin, "-cp", classpath, InteropJavaClient.class.getName());
             List<ClientRunner> clients = Arrays.asList(
-                    new ClientRunner("Java", Arrays.asList(javaBin, "-cp", classpath, InteropJavaClient.class.getName()), "JAVA_CLIENT_OK"),
+                    new ClientRunner("Java", javaClientCmd, "JAVA_CLIENT_OK"),
                     new ClientRunner("Rust", Arrays.asList(rustBins[1].toString()), "RUST_CLIENT_OK"),
                     new ClientRunner("Go", Arrays.asList(goBins[1].toString()), "GO_CLIENT_OK"),
                     new ClientRunner("C++", Arrays.asList(cppBins[1].toString()), "CPP_CLIENT_OK")

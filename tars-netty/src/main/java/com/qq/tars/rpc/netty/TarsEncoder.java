@@ -15,31 +15,23 @@
  */
 package com.qq.tars.rpc.netty;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import com.qq.tars.client.rpc.ProtocolException;
 import com.qq.tars.client.rpc.Request;
 import com.qq.tars.client.rpc.Response;
-import com.qq.tars.common.support.Holder;
 import com.qq.tars.common.util.Constants;
-import com.qq.tars.common.util.JsonProvider;
-import com.qq.tars.common.util.StringUtils;
 import com.qq.tars.protocol.tars.TarsOutputStream;
 import com.qq.tars.protocol.tars.TarsStructBase;
-import com.qq.tars.protocol.tars.support.TarsMethodInfo;
-import com.qq.tars.protocol.tars.support.TarsMethodParameterInfo;
 import com.qq.tars.protocol.util.TarsHelper;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
 import com.qq.tars.rpc.protocol.tup.UniAttribute;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToByteEncoder;
-import java.lang.annotation.Annotation;
+
 import java.nio.charset.Charset;
-import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -87,6 +79,17 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
         os.writeHead(TarsStructBase.ZERO_TAG, 0);
     }
 
+    private static void writeBodyWriter(TarsOutputStream os, ByteBuf out, TarsBodyWriter writer, int tag) {
+        os.writeHead(TarsStructBase.SIMPLE_LIST, tag);
+        os.writeHead(TarsStructBase.BYTE, 0);
+        os.writeHead(TarsStructBase.INT, 0);
+        final int bodyLenPos = out.writerIndex();
+        out.writeInt(0);
+        final int bodyStart = out.writerIndex();
+        writer.writeTo(os);
+        out.setInt(bodyLenPos, out.writerIndex() - bodyStart);
+    }
+
     private static void writeStringMap(TarsOutputStream os, Map<String, String> map, int tag) {
         if (map == null || map.isEmpty()) {
             os.writeHead(TarsStructBase.MAP, tag);
@@ -132,28 +135,15 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
             String functionName = request.getFunctionName();
             os.write(functionName != null ? functionName : "", 6);
 
-            TarsMethodInfo methodInfo = request.getMethodInfo();
-            if (methodInfo == null) {
+            TarsBodyWriter bodyWriter = request.getBodyWriter();
+            if (bodyWriter != null) {
+                writeBodyWriter(os, out, bodyWriter, 7);
+            } else {
                 byte[] rawData = request.getData();
                 if (rawData == null || rawData.length == 0) {
                     writeEmptySimpleList(os, 7);
                 } else {
                     os.write(rawData, 7);
-                }
-            } else {
-                Object[] parameters = request.getMethodParameters();
-                List<TarsMethodParameterInfo> parameterInfoList = methodInfo.getParametersList();
-                if (parameters == null || parameterInfoList == null || parameterInfoList.isEmpty()) {
-                    writeEmptySimpleList(os, 7);
-                } else {
-                    os.writeHead(TarsStructBase.SIMPLE_LIST, 7);
-                    os.writeHead(TarsStructBase.BYTE, 0);
-                    os.writeHead(TarsStructBase.INT, 0);
-                    final int bodyLenPos = out.writerIndex();
-                    out.writeInt(0);
-                    final int bodyStart = out.writerIndex();
-                    encodeRequestParams(os, request, parameterInfoList, parameters);
-                    out.setInt(bodyLenPos, out.writerIndex() - bodyStart);
                 }
             }
 
@@ -172,61 +162,6 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                 throw (ProtocolException) e;
             }
             throw new ProtocolException("failed to encode tars request", e);
-        }
-    }
-
-    protected void encodeRequestParams(ByteBuf byteBuf, TarsServantRequest request) throws ProtocolException {
-        TarsMethodInfo methodInfo = request.getMethodInfo();
-        if (methodInfo == null) {
-            byte[] rawData = request.getData();
-            if (rawData != null && rawData.length > 0) {
-                byteBuf.writeBytes(rawData);
-            }
-            return;
-        }
-        Object[] parameter = request.getMethodParameters();
-        List<TarsMethodParameterInfo> parameterInfoList = methodInfo.getParametersList();
-        if (parameter == null || parameterInfoList == null || parameterInfoList.isEmpty()) {
-            return;
-        }
-        TarsOutputStream os = new TarsOutputStream(byteBuf);
-        os.setServerEncoding(this.charset);
-        encodeRequestParams(os, request, parameterInfoList, parameter);
-    }
-
-    private void encodeRequestParams(
-            TarsOutputStream os,
-            TarsServantRequest request,
-            List<TarsMethodParameterInfo> parameterInfoList,
-            Object[] parameter) throws ProtocolException {
-        final boolean isAsync = request.isAsync();
-        for (int i = 0, size = parameterInfoList.size(); i < size; i++) {
-            TarsMethodParameterInfo parameterInfo = parameterInfoList.get(i);
-            Annotation[] annotations = parameterInfo.getAnnotations();
-            if (TarsHelper.isContext(annotations) || TarsHelper.isCallback(annotations)) {
-                continue;
-            }
-            int order = parameterInfo.getOrder();
-            Object value = parameter[isAsync ? order : order - 1];
-            if (value == null) {
-                continue;
-            }
-            if (TarsHelper.isHolder(annotations)) {
-                if (value instanceof Holder<?>) {
-                    value = ((Holder<?>) value).value;
-                } else {
-                    try {
-                        value = TarsHelper.getHolderValue(value);
-                    } catch (Exception e) {
-                        throw new ProtocolException(e);
-                    }
-                }
-                if (value != null) {
-                    os.write(value, order);
-                }
-            } else {
-                os.write(value, order);
-            }
         }
     }
 
@@ -277,20 +212,11 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                         jos.write(rawData, 6);
                     }
                 } else {
-                    TarsServantRequest request = (TarsServantRequest) response.getRequest();
-                    if (request == null
-                            || response.getRet() != TarsHelper.SERVERSUCCESS
-                            || TarsHelper.isPing(request.getFunctionName())) {
-                        writeEmptySimpleList(jos, 6);
+                    TarsBodyWriter bodyWriter = response.getBodyWriter();
+                    if (bodyWriter != null && response.getRet() == TarsHelper.SERVERSUCCESS) {
+                        writeBodyWriter(jos, out, bodyWriter, 6);
                     } else {
-                        jos.writeHead(TarsStructBase.SIMPLE_LIST, 6);
-                        jos.writeHead(TarsStructBase.BYTE, 0);
-                        jos.writeHead(TarsStructBase.INT, 0);
-                        final int bodyLenPos = out.writerIndex();
-                        out.writeInt(0);
-                        final int bodyStart = out.writerIndex();
-                        encodeResult(jos, response);
-                        out.setInt(bodyLenPos, out.writerIndex() - bodyStart);
+                        writeEmptySimpleList(jos, 6);
                     }
                 }
 
@@ -306,10 +232,15 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
             } else if (TarsHelper.VERSION2 == version || TarsHelper.VERSION3 == version) {
                 jos.write(response.getMessageType(), 3);
                 jos.write(response.getRequestId(), 4);
-                String servantName = response.getRequest().getServantName();
-                jos.write(servantName, 5);
-                jos.write(response.getRequest().getFunctionName(), 6);
-                jos.write(encodeWupResult(response), 7);
+                String servantName = response.getRequest() != null ? response.getRequest().getServantName() : "";
+                String functionName = response.getRequest() != null ? response.getRequest().getFunctionName() : "";
+                jos.write(servantName != null ? servantName : "", 5);
+                jos.write(functionName != null ? functionName : "", 6);
+                byte[] wupData = response.getData();
+                if (wupData == null) {
+                    wupData = encodeEmptyWup(version);
+                }
+                jos.write(wupData, 7);
                 jos.write(response.getTimeout(), 8);
                 if (response.getContext() != null) {
                     jos.write(response.getContext(), 9);
@@ -321,7 +252,8 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                 jos.write(response.getRequestId(), 3);
                 jos.write(response.getMessageType(), 4);
                 jos.write(response.getRet(), 5);
-                jos.write(encodeJsonResult(response), 6);
+                byte[] jsonData = response.getData();
+                jos.write(jsonData != null ? jsonData : EMPTY_BYTES, 6);
                 if (response.getStatus() != null) {
                     jos.write(response.getStatus(), 7);
                 }
@@ -331,7 +263,7 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                 }
             } else {
                 response.setRet(TarsHelper.SERVERENCODEERR);
-                System.err.println("un supported protocol, ver=" + version);
+                logger.warning("[tars] unsupported protocol, ver=" + version);
             }
         } catch (Exception ex) {
             if (response.getRet() == TarsHelper.SERVERSUCCESS) {
@@ -360,177 +292,14 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
         out.setInt(startIdx, dataLength);
     }
 
-    protected void encodeResult(ByteBuf bytebuf, TarsServantResponse response) {
-        if (response.getData() != null) {
-            if (response.getData().length > 0) {
-                bytebuf.writeBytes(response.getData());
-            }
-            return;
-        }
-        TarsServantRequest request = (TarsServantRequest) response.getRequest();
-        if (request == null || TarsHelper.isPing(request.getFunctionName())) {
-            return;
-        }
-        TarsOutputStream ajos = new TarsOutputStream(bytebuf);
-        ajos.setServerEncoding(charset);
-        encodeResult(ajos, response);
-    }
-
-    private void encodeResult(TarsOutputStream ajos, TarsServantResponse response) {
-        TarsServantRequest request = (TarsServantRequest) response.getRequest();
-        if (request == null || response.getRet() != TarsHelper.SERVERSUCCESS || TarsHelper.isPing(request.getFunctionName())) {
-            return;
-        }
-        TarsMethodInfo methodInfo = request.getMethodInfo();
-        if (methodInfo == null) {
-            Map<String, TarsMethodInfo> methodInfoMap = AnalystManager.getInstance().getMethodMapByName(request.getServantName());
-            if (methodInfoMap != null) {
-                methodInfo = methodInfoMap.get(request.getFunctionName());
-            }
-        }
-        if (methodInfo == null) {
-            return;
-        }
-        TarsMethodParameterInfo returnInfo = methodInfo.getReturnInfo();
-        if (returnInfo != null && returnInfo.getType() != Void.TYPE && response.getResult() != null) {
-            try {
-                ajos.write(response.getResult(), returnInfo.getOrder());
-            } catch (Exception e) {
-                System.err.println("server encodec response result:" + response.getResult() + " with ex:" + e);
-            }
-        }
-
-        List<TarsMethodParameterInfo> parametersList = methodInfo.getParametersList();
-        if (parametersList == null || parametersList.isEmpty()) {
-            return;
-        }
-        Object[] methodParameters = request.getMethodParameters();
-        if (methodParameters == null) {
-            return;
-        }
-        for (int i = 0, size = parametersList.size(); i < size; i++) {
-            TarsMethodParameterInfo parameterInfo = parametersList.get(i);
-            if (TarsHelper.isHolder(parameterInfo.getAnnotations())) {
-                Object value = methodParameters[parameterInfo.getOrder() - 1];
-                if (value != null) {
-                    try {
-                        Object holderValue = (value instanceof Holder<?>)
-                                ? ((Holder<?>) value).value
-                                : TarsHelper.getHolderValue(value);
-                        if (holderValue != null) {
-                            ajos.write(holderValue, parameterInfo.getOrder());
-                        }
-                    } catch (Exception e) {
-                        System.err.println("server encodec response holder:" + value + " with ex:" + e);
-                    }
-                }
-            }
-        }
-    }
-
-    protected byte[] encodeWupResult(TarsServantResponse response) {
-        TarsServantRequest request = (TarsServantRequest) response.getRequest();
+    private byte[] encodeEmptyWup(short version) {
         UniAttribute unaOut = new UniAttribute();
         unaOut.setEncodeName(charset);
-        if (response.getVersion() == TarsHelper.VERSION3) {
+        if (version == TarsHelper.VERSION3) {
             unaOut.useVersion3();
-        } else if (response.getVersion() == TarsHelper.VERSION2) {
+        } else {
             unaOut.setNewDataNull();
-        }
-
-        int ret = response.getRet();
-        if (ret == TarsHelper.SERVERSUCCESS) {
-            TarsMethodInfo methodInfo = request.getMethodInfo();
-            if (methodInfo == null) {
-                Map<String, TarsMethodInfo> methodInfoMap = AnalystManager.getInstance().getMethodMapByName(request.getServantName());
-                if (methodInfoMap != null) {
-                    methodInfo = methodInfoMap.get(request.getFunctionName());
-                }
-            }
-            if (methodInfo != null) {
-                TarsMethodParameterInfo returnInfo = methodInfo.getReturnInfo();
-                if (returnInfo != null && returnInfo.getType() != Void.TYPE && response.getResult() != null) {
-                    unaOut.put(TarsHelper.STAMP_STRING, response.getResult());
-                }
-
-                List<TarsMethodParameterInfo> parametersList = methodInfo.getParametersList();
-                Object[] methodParameters = request.getMethodParameters();
-                for (int i = 0, size = parametersList.size(); i < size; i++) {
-                    TarsMethodParameterInfo parameterInfo = parametersList.get(i);
-                    if (TarsHelper.isHolder(parameterInfo.getAnnotations())) {
-                        Object value = methodParameters[parameterInfo.getOrder() - 1];
-                        if (value != null) {
-                            try {
-                                String holderName = TarsHelper.getHolderName(parameterInfo.getAnnotations());
-                                if (!StringUtils.isEmpty(holderName)) {
-                                    Object holderValue = (value instanceof Holder<?>)
-                                            ? ((Holder<?>) value).value
-                                            : TarsHelper.getHolderValue(value);
-                                    unaOut.put(holderName, holderValue);
-                                }
-                            } catch (Exception e) {
-                                System.err.println("server encodec response holder:" + value + " with ex:" + e);
-                            }
-                        }
-                    }
-                }
-            }
         }
         return unaOut.encode();
     }
-
-    protected byte[] encodeJsonResult(TarsServantResponse response) {
-        TarsServantRequest request = (TarsServantRequest) response.getRequest();
-        if (TarsHelper.isPing(request.getFunctionName())) {
-            return EMPTY_BYTES;
-        }
-        JsonObject object = new JsonObject();
-        int ret = response.getRet();
-        if (ret == TarsHelper.SERVERSUCCESS) {
-            TarsMethodInfo methodInfo = request.getMethodInfo();
-            if (methodInfo == null) {
-                Map<String, TarsMethodInfo> methodInfoMap = AnalystManager.getInstance().getMethodMapByName(request.getServantName());
-                if (methodInfoMap != null) {
-                    methodInfo = methodInfoMap.get(request.getFunctionName());
-                }
-            }
-            if (methodInfo != null) {
-                TarsMethodParameterInfo returnInfo = methodInfo.getReturnInfo();
-                if (returnInfo != null && returnInfo.getType() != Void.TYPE && response.getResult() != null) {
-                    try {
-                        JsonElement jsonElement = JsonProvider.toJsonTree(response.getResult());
-                        object.add("tars_ret", jsonElement);
-                    } catch (Exception e) {
-                        System.err.println("server encode json ret :" + response.getResult() + ", with ex:" + e);
-                    }
-                }
-                List<TarsMethodParameterInfo> parametersList = methodInfo.getParametersList();
-                Object[] methodParameters = request.getMethodParameters();
-                for (int i = 0, size = parametersList.size(); i < size; i++) {
-                    TarsMethodParameterInfo parameterInfo = parametersList.get(i);
-                    if (TarsHelper.isHolder(parameterInfo.getAnnotations())) {
-                        Object value = methodParameters[parameterInfo.getOrder() - 1];
-                        if (value != null) {
-                            try {
-                                Object holderValue = (value instanceof Holder<?>)
-                                        ? ((Holder<?>) value).value
-                                        : TarsHelper.getHolderValue(value);
-                                JsonElement jsonElement = JsonProvider.toJsonTree(holderValue);
-                                object.add(parameterInfo.getName(), jsonElement);
-                            } catch (Exception e) {
-                                System.err.println("server encode json holder :" + value + ", with ex:" + e);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        String result = object.toString();
-        return result.getBytes(charset);
-    }
-
 }
-
-
-
-

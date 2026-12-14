@@ -42,7 +42,7 @@ public final class QueryHelper {
     }
 
     private QueryFPrx getPrx() {
-        return communicator.stringToProxy(QueryFPrx.class, communicator.getCommunicatorConfig().getLocator());
+        return communicator.stringToProxy(QueryFPrx.PROXY, communicator.getCommunicatorConfig().getLocator());
     }
 
     public String getServerNodes(ServantProxyConfig config) {

@@ -18,7 +18,7 @@ package com.qq.tars.server.apps;
 
 import com.qq.tars.common.Filter;
 import com.qq.tars.common.FilterKind;
-import com.qq.tars.rpc.protocol.tars.support.AnalystManager;
+import com.qq.tars.rpc.protocol.tars.TarsDispatcherRegistry;
 import com.qq.tars.server.config.ConfigurationManager;
 import com.qq.tars.server.config.ServantAdapterConfig;
 import com.qq.tars.server.config.ServerConfig;
@@ -90,13 +90,18 @@ public abstract class BaseAppContext implements AppContext {
 
     void injectAdminServant() {
         try {
+            ServerConfig serverCfg = ConfigurationManager.getInstance().getServerConfig();
+            if (serverCfg == null || serverCfg.getServantAdapterConfMap() == null) {
+                return;
+            }
+            ServantAdapterConfig config = serverCfg.getServantAdapterConfMap().get(OmConstants.AdminServant);
+            if (config == null || config.getEndpoint() == null) {
+                return;
+            }
             String skeletonName = OmConstants.AdminServant;
-            ServantHomeSkeleton skeleton = new ServantHomeSkeleton(skeletonName,
-                    new AdminFServantImpl(),  AdminFServant.class,  -1);
+            ServantHomeSkeleton skeleton = new ServantHomeSkeleton(skeletonName, new AdminFServantImpl(), -1);
             skeleton.setAppContext(this);
 
-            ServerConfig serverCfg = ConfigurationManager.getInstance().getServerConfig();
-            ServantAdapterConfig config = serverCfg.getServantAdapterConfMap().get(OmConstants.AdminServant);
             ServantAdapter servantAdapter = new ServantAdapter(config);
             servantAdapter.bind(skeleton);
             servantAdapterMap.put(skeletonName, servantAdapter);
@@ -115,14 +120,9 @@ public abstract class BaseAppContext implements AppContext {
     }
 
     void initServants() {
-        for (String skeletonName : skeletonMap.keySet()) {
-            ServantHomeSkeleton skeleton = skeletonMap.get(skeletonName);
-            Class<?> api = skeleton.getApiClass();
-            try {
-                AnalystManager.getInstance().registry(name(), api, skeleton.name());
-            } catch (Exception e) {
-                System.err.println("app[] init servant[" + api.getName() + "] failed");
-                e.printStackTrace();
+        for (ServantHomeSkeleton skeleton : skeletonMap.values()) {
+            if (skeleton != null && skeleton.getDispatcher() != null) {
+                TarsDispatcherRegistry.getInstance().register(skeleton.name(), skeleton.getDispatcher());
             }
         }
     }

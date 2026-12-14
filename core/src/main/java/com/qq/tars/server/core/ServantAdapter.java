@@ -19,6 +19,7 @@ package com.qq.tars.server.core;
 import com.qq.tars.client.rpc.TransporterServer;
 import com.qq.tars.common.support.Endpoint;
 import com.qq.tars.rpc.exc.TarsException;
+import com.qq.tars.rpc.protocol.tars.TarsDispatcherRegistry;
 import com.qq.tars.server.config.ServantAdapterConfig;
 import com.qq.tars.server.config.ServerConfig;
 
@@ -31,16 +32,19 @@ public class ServantAdapter implements Adapter {
         this.servantAdapterConfig = servantAdapterConfig;
     }
 
+    @Override
     public void bind(AppService appService) {
         this.skeleton = (ServantHomeSkeleton) appService;
+        if (this.skeleton != null && this.skeleton.getDispatcher() != null) {
+            TarsDispatcherRegistry.getInstance().register(this.skeleton.name(), this.skeleton.getDispatcher());
+        }
         bind();
-
     }
 
     public void bind() {
         Processor processor = createProcessor(this.servantAdapterConfig.getServerConfig());
         Endpoint endpoint = this.servantAdapterConfig.getEndpoint();
-        if (endpoint.type().equals("tcp")) {
+        if (endpoint != null && "tcp".equals(endpoint.type())) {
             System.out.println("[SERVER] server starting at " + endpoint + "...");
             transporterServer = new com.qq.tars.rpc.netty.NettyTransporterFactory()
                     .getTransporterServer(servantAdapterConfig, processor);
@@ -57,10 +61,15 @@ public class ServantAdapter implements Adapter {
         return skeleton;
     }
 
+    public TransporterServer getTransporterServer() {
+        return transporterServer;
+    }
+
     private Processor createProcessor(ServerConfig serverCfg) throws TarsException {
         return new TarsServantProcessor();
     }
 
+    @Override
     public void stop() {
         if (transporterServer != null) {
             transporterServer.stop();

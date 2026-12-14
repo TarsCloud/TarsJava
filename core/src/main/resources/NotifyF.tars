@@ -1,0 +1,72 @@
+/**
+ * Tencent is pleased to support the open source community by making Tars available.
+ *
+ * Copyright (C) 2016 THL A29 Limited, a Tencent company. All rights reserved.
+ *
+ * Licensed under the BSD 3-Clause License (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ * https://opensource.org/licenses/BSD-3-Clause
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed
+ * under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+ * CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+
+module tars
+{
+    enum NOTIFYLEVEL
+    {
+        NOTIFYNORMAL = 0,
+        NOTIFYWARN   = 1,
+        NOTIFYERROR  = 2,
+    };
+
+    enum ReportType
+    {
+        REPORT = 0,
+        NOTIFY = 1,
+    };
+
+    struct NotifyKey
+    {
+        1 require string name;
+        2 require string ip;
+        3 require int    page;
+    };
+
+    struct NotifyItem
+    {
+        1 require string sTimeStamp;
+        2 require string sServerId;
+        3 require int    iLevel;
+        4 require string sMessage;
+    };
+
+    struct NotifyInfo
+    {
+        1 require int                nextpage;
+        2 require vector<NotifyItem> notifyItems;
+    };
+
+    struct ReportInfo
+    {
+        1 require  int    eType;
+        2 require  string sApp;
+        3 require  string sSet;
+        4 require  string sContainer;
+        5 require  string sServer;
+        6 require  string sMessage;
+        7 optional string sThreadId;
+        8 optional int    eLevel;
+    };
+
+    interface Notify
+    {
+        void reportServer(string sServerName, string sThreadId, string sMessage);
+        void notifyServer(string sServerName, int level, string sMessage);
+        int  getNotifyInfo(NotifyKey stKey, out NotifyInfo stInfo);
+        void reportNotifyInfo(ReportInfo info);
+    };
+};

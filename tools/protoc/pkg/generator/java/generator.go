@@ -31,32 +31,42 @@ const (
 	ModeClient = "client"
 )
 
-// Generator generates Java code compatible with TarsJava 2.0.0.
+// Generator generates Java code compatible with TarsJava 2.0.0 (zero-reflection static RPC).
 type Generator struct {
-	baseDir       string
-	packagePrefix string
-	mode          string
-	enums         map[string]bool
-	enumByMember  map[string]string // member name -> "Ns::EnumName"
-	enumPkgByName map[string]string // "EnumName" or "Ns::EnumName" -> package name
-	cacheCounter  int
+	baseDir         string
+	packagePrefix   string
+	packageOverride string
+	mode            string
+	enums           map[string]bool
+	enumByMember    map[string]string // member name -> "Ns::EnumName"
+	enumPkgByName   map[string]string // "EnumName" or "Ns::EnumName" -> package name
+	docNamespaces   map[string]bool   // lowercase namespace names declared in primary document
+	cacheCounter    int
 }
 
 // NewGenerator creates a new Java generator.
 func NewGenerator(baseDir string) *Generator {
 	return &Generator{
-		baseDir:       baseDir,
-		packagePrefix: "",
-		mode:          ModeAll,
-		enums:         make(map[string]bool),
-		enumByMember:  make(map[string]string),
-		enumPkgByName: make(map[string]string),
+		baseDir:         baseDir,
+		packagePrefix:   "",
+		packageOverride: "",
+		mode:            ModeAll,
+		enums:           make(map[string]bool),
+		enumByMember:    make(map[string]string),
+		enumPkgByName:   make(map[string]string),
+		docNamespaces:   make(map[string]bool),
 	}
 }
 
 // SetPackagePrefix sets the Java package prefix (e.g. "com.qq.tars.quickstart.server.").
 func (g *Generator) SetPackagePrefix(prefix string) {
 	g.packagePrefix = strings.TrimSpace(prefix)
+}
+
+// SetPackageName sets an exact Java package override for the document's namespace(s)
+// without appending the lowercased IDL module name (e.g. "com.qq.tars.support.admin").
+func (g *Generator) SetPackageName(pkg string) {
+	g.packageOverride = strings.TrimSpace(pkg)
 }
 
 // SetServantMode sets whether to generate Servant only (true) or client/all interfaces (false).
@@ -85,6 +95,12 @@ func (g *Generator) SetMode(mode string) error {
 
 // Generate generates Java code for the document.
 func (g *Generator) Generate(doc *ast.Document, baseName string) error {
+	// Record namespaces declared in the primary document (used when packageOverride is set)
+	g.docNamespaces = make(map[string]bool, len(doc.Namespaces))
+	for _, ns := range doc.Namespaces {
+		g.docNamespaces[strings.ToLower(ns.Name)] = true
+	}
+
 	// First pass: collect all enums (including those from #include files)
 	for _, ns := range doc.IncludedNamespaces {
 		g.registerEnums(ns)
@@ -145,8 +161,14 @@ func (g *Generator) generateNamespace(doc *ast.Document, ns *ast.Namespace) erro
 			if err := g.generateServantFile(ns, iface); err != nil {
 				return err
 			}
+			if err := g.generateServantDispatcherFile(ns, iface); err != nil {
+				return err
+			}
 		case ModeClient:
 			if err := g.generatePrxFile(ns, iface); err != nil {
+				return err
+			}
+			if err := g.generatePrxProxyFile(ns, iface); err != nil {
 				return err
 			}
 			if err := g.generatePrxCallbackFile(ns, iface); err != nil {
@@ -156,10 +178,16 @@ func (g *Generator) generateNamespace(doc *ast.Document, ns *ast.Namespace) erro
 			if err := g.generatePrxFile(ns, iface); err != nil {
 				return err
 			}
+			if err := g.generatePrxProxyFile(ns, iface); err != nil {
+				return err
+			}
 			if err := g.generatePrxCallbackFile(ns, iface); err != nil {
 				return err
 			}
 			if err := g.generateServantFile(ns, iface); err != nil {
+				return err
+			}
+			if err := g.generateServantDispatcherFile(ns, iface); err != nil {
 				return err
 			}
 		}
@@ -180,6 +208,9 @@ func (g *Generator) getPackageName(ns *ast.Namespace) string {
 }
 
 func (g *Generator) getPackageNameByName(nsName string) string {
+	if g.packageOverride != "" && (len(g.docNamespaces) == 0 || g.docNamespaces[strings.ToLower(nsName)]) {
+		return g.packageOverride
+	}
 	if g.packagePrefix != "" {
 		prefix := g.packagePrefix
 		if !strings.HasSuffix(prefix, ".") {
@@ -293,7 +324,7 @@ func (g *Generator) generateStructFile(ns *ast.Namespace, s *ast.Struct) error {
 		sb.WriteString(fmt.Sprintf("    public int compareTo(%s o) {\n", s.Name))
 		sb.WriteString("        int c = 0;\n")
 		for _, k := range s.Keys {
-			sb.WriteString(fmt.Sprintf("        if ((c = TarsUtil.compareTo(%s, o.%s)) != 0) {\n", k, k))
+			sb.WriteString(fmt.Sprintf("        if ((c = TarsUtil.compareTo(this.%s, o.%s)) != 0) {\n", k, k))
 			sb.WriteString("            return c;\n")
 			sb.WriteString("        }\n")
 		}
@@ -308,11 +339,11 @@ func (g *Generator) generateStructFile(ns *ast.Namespace, s *ast.Struct) error {
 	sb.WriteString("        int result = 1;\n")
 	if len(s.Keys) > 0 {
 		for _, k := range s.Keys {
-			sb.WriteString(fmt.Sprintf("        result = prime * result + TarsUtil.hashCode(%s);\n", k))
+			sb.WriteString(fmt.Sprintf("        result = prime * result + TarsUtil.hashCode(this.%s);\n", k))
 		}
 	} else {
 		for _, f := range s.Fields {
-			sb.WriteString(fmt.Sprintf("        result = prime * result + TarsUtil.hashCode(%s);\n", f.Name))
+			sb.WriteString(fmt.Sprintf("        result = prime * result + TarsUtil.hashCode(this.%s);\n", f.Name))
 		}
 	}
 	sb.WriteString("        return result;\n")
@@ -338,7 +369,7 @@ func (g *Generator) generateStructFile(ns *ast.Namespace, s *ast.Struct) error {
 			if i < len(s.Keys)-1 {
 				suffix = " &&"
 			}
-			sb.WriteString(fmt.Sprintf("            TarsUtil.equals(%s, other.%s)%s\n", k, k, suffix))
+			sb.WriteString(fmt.Sprintf("            TarsUtil.equals(this.%s, other.%s)%s\n", k, k, suffix))
 		}
 		sb.WriteString("        );\n")
 	} else if len(s.Fields) > 0 {
@@ -348,7 +379,7 @@ func (g *Generator) generateStructFile(ns *ast.Namespace, s *ast.Struct) error {
 			if i < len(s.Fields)-1 {
 				suffix = " &&"
 			}
-			sb.WriteString(fmt.Sprintf("            TarsUtil.equals(%s, other.%s)%s\n", f.Name, f.Name, suffix))
+			sb.WriteString(fmt.Sprintf("            TarsUtil.equals(this.%s, other.%s)%s\n", f.Name, f.Name, suffix))
 		}
 		sb.WriteString("        );\n")
 	} else {
@@ -674,30 +705,42 @@ func (g *Generator) generatePrxFile(ns *ast.Namespace, iface *ast.Interface) err
 
 	packageName := g.getPackageName(ns)
 	prxClass := iface.Name + "Prx"
+	proxyImplClass := prxClass + "Proxy"
 
 	sb.WriteString(fmt.Sprintf("package %s;\n\n", packageName))
 
-	// Imports
+	// Imports (ONLY from tars-common-api + JDK)
 	sb.WriteString("import com.qq.tars.protocol.annotation.*;\n")
 	sb.WriteString("import com.qq.tars.protocol.tars.annotation.*;\n")
 	sb.WriteString("import com.qq.tars.common.support.Holder;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsProxyDescriptor;\n")
 	sb.WriteString("import java.util.concurrent.CompletableFuture;\n\n")
 
 	sb.WriteString("@Servant\n")
 	sb.WriteString(fmt.Sprintf("public interface %s {\n\n", prxClass))
 
+	sb.WriteString(fmt.Sprintf("    TarsProxyDescriptor<%s> PROXY =\n", prxClass))
+	sb.WriteString(fmt.Sprintf("            TarsProxyDescriptor.of(%s.class, %s::new);\n\n", prxClass, proxyImplClass))
+
 	for _, op := range iface.Operations {
 		returnType := "void"
-		if op.ReturnType != nil {
-			if bt, ok := op.ReturnType.(*ast.BuiltinType); !ok || bt.Kind != ast.KindVoid {
-				returnType = g.toJavaType(ns, op.ReturnType)
-			}
-		}
 		boxedReturnType := "Void"
-		if op.ReturnType != nil {
-			if bt, ok := op.ReturnType.(*ast.BuiltinType); !ok || bt.Kind != ast.KindVoid {
-				boxedReturnType = g.toJavaBoxedType(ns, op.ReturnType)
-			}
+		if !g.isVoidType(op.ReturnType) {
+			returnType = g.toJavaType(ns, op.ReturnType)
+			boxedReturnType = g.toJavaBoxedType(ns, op.ReturnType)
+		}
+
+		syncCtxParam := "ctx"
+		if hasParamName(op.Params, "ctx", true) {
+			syncCtxParam = "_tars_ctx"
+		}
+		asyncCbParam := "callback"
+		if hasParamName(op.Params, "callback", false) {
+			asyncCbParam = "_tars_callback"
+		}
+		asyncCtxParam := "ctx"
+		if hasParamName(op.Params, "ctx", false) {
+			asyncCtxParam = "_tars_ctx"
 		}
 
 		// 1. Sync method without context
@@ -705,16 +748,16 @@ func (g *Generator) generatePrxFile(ns *ast.Namespace, iface *ast.Interface) err
 
 		// 2. Sync method with context
 		sb.WriteString(fmt.Sprintf("    %s %s(%s);\n\n", returnType, op.Name,
-			g.operationParams(ns, op.Params, []string{"@TarsContext java.util.Map<String, String> ctx"}, true)))
+			g.operationParams(ns, op.Params, []string{"@TarsContext java.util.Map<String, String> " + syncCtxParam}, true)))
 
 		// 3. Async method without context
 		sb.WriteString(fmt.Sprintf("    void async_%s(%s);\n\n", op.Name,
-			g.operationParamsWithPrefix(ns, []string{"@TarsCallback " + prxClass + "Callback callback"}, op.Params, nil, false)))
+			g.operationParamsWithPrefix(ns, []string{"@TarsCallback " + prxClass + "Callback " + asyncCbParam}, op.Params, nil, false)))
 
 		// 4. Async method with context
 		sb.WriteString(fmt.Sprintf("    void async_%s(%s);\n\n", op.Name,
-			g.operationParamsWithPrefix(ns, []string{"@TarsCallback " + prxClass + "Callback callback"}, op.Params,
-				[]string{"@TarsContext java.util.Map<String, String> ctx"}, false)))
+			g.operationParamsWithPrefix(ns, []string{"@TarsCallback " + prxClass + "Callback " + asyncCbParam}, op.Params,
+				[]string{"@TarsContext java.util.Map<String, String> " + asyncCtxParam}, false)))
 
 		// 5. Promise method without context
 		sb.WriteString(fmt.Sprintf("    CompletableFuture<%s> promise_%s(%s);\n\n", boxedReturnType, op.Name,
@@ -722,7 +765,7 @@ func (g *Generator) generatePrxFile(ns *ast.Namespace, iface *ast.Interface) err
 
 		// 6. Promise method with context
 		sb.WriteString(fmt.Sprintf("    CompletableFuture<%s> promise_%s(%s);\n\n", boxedReturnType, op.Name,
-			g.operationParams(ns, op.Params, []string{"@TarsContext java.util.Map<String, String> ctx"}, true)))
+			g.operationParams(ns, op.Params, []string{"@TarsContext java.util.Map<String, String> " + syncCtxParam}, true)))
 	}
 
 	sb.WriteString("}\n")
@@ -734,6 +777,292 @@ func (g *Generator) generatePrxFile(ns *ast.Namespace, iface *ast.Interface) err
 
 	filePath := filepath.Join(dir, prxClass+".java")
 	return os.WriteFile(filePath, []byte(sb.String()), 0644)
+}
+
+type rpcCacheEntry struct {
+	name string
+	typ  ast.Type
+}
+
+func (g *Generator) generatePrxProxyFile(ns *ast.Namespace, iface *ast.Interface) error {
+	var sb strings.Builder
+	g.cacheCounter = 0
+
+	g.printHead(&sb)
+
+	packageName := g.getPackageName(ns)
+	prxClass := iface.Name + "Prx"
+	proxyClass := prxClass + "Proxy"
+	callbackClass := prxClass + "Callback"
+
+	sb.WriteString(fmt.Sprintf("package %s;\n\n", packageName))
+
+	// Imports (ONLY from tars-common-api + JDK)
+	sb.WriteString("import com.qq.tars.common.support.Holder;\n")
+	sb.WriteString("import com.qq.tars.protocol.tars.TarsInputStream;\n")
+	sb.WriteString("import com.qq.tars.protocol.tars.TarsOutputStream;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.AbstractTarsProxy;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsBodyReader;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsProxyInvoker;\n")
+	sb.WriteString("import java.util.concurrent.CompletableFuture;\n\n")
+
+	sb.WriteString(fmt.Sprintf("public final class %s extends AbstractTarsProxy implements %s {\n\n", proxyClass, prxClass))
+
+	// Collect static cache vars for complex return types & out params
+	var caches []rpcCacheEntry
+	for opIdx, op := range iface.Operations {
+		if !g.isVoidType(op.ReturnType) && g.needsRpcCacheVar(op.ReturnType) {
+			caches = append(caches, rpcCacheEntry{
+				name: fmt.Sprintf("_tars_cache_%d_r", opIdx),
+				typ:  op.ReturnType,
+			})
+		}
+		for pIdx, p := range op.Params {
+			if p.IsOut && g.needsRpcCacheVar(p.Type) {
+				caches = append(caches, rpcCacheEntry{
+					name: fmt.Sprintf("_tars_cache_%d_p%d", opIdx, pIdx+1),
+					typ:  p.Type,
+				})
+			}
+		}
+	}
+
+	if len(caches) > 0 {
+		for _, c := range caches {
+			sb.WriteString(fmt.Sprintf("    private static final %s %s;\n", g.toJavaType(ns, c.typ), c.name))
+		}
+		sb.WriteString("\n    static {\n")
+		for _, c := range caches {
+			g.genCacheVar(ns, &sb, c.name, true, c.typ, "        ")
+		}
+		sb.WriteString("    }\n\n")
+	}
+
+	// Constructor
+	sb.WriteString(fmt.Sprintf("    public %s(TarsProxyInvoker invoker) {\n", proxyClass))
+	sb.WriteString("        super(invoker);\n")
+	sb.WriteString("    }\n\n")
+
+	// Generate all 6 overloads per operation
+	for opIdx, op := range iface.Operations {
+		isVoid := g.isVoidType(op.ReturnType)
+		returnType := "void"
+		boxedReturnType := "Void"
+		if !isVoid {
+			returnType = g.toJavaType(ns, op.ReturnType)
+			boxedReturnType = g.toJavaBoxedType(ns, op.ReturnType)
+		}
+
+		syncParamDecls := g.proxyParamDecls(ns, op.Params, true)
+		syncArgNames := g.proxyArgNames(op.Params, true)
+		asyncParamDecls := g.proxyParamDecls(ns, op.Params, false)
+		asyncArgNames := g.proxyArgNames(op.Params, false)
+
+		syncCtxExpr := g.proxyCtxExpr(op, true)
+		asyncCtxExpr := g.proxyCtxExpr(op, false)
+
+		// 1. Sync without context
+		sb.WriteString("    @Override\n")
+		sb.WriteString(fmt.Sprintf("    public %s %s(%s) {\n", returnType, op.Name, strings.Join(syncParamDecls, ", ")))
+		delegateArgs := append(append([]string(nil), syncArgNames...), "null")
+		if isVoid {
+			sb.WriteString(fmt.Sprintf("        %s(%s);\n", op.Name, strings.Join(delegateArgs, ", ")))
+		} else {
+			sb.WriteString(fmt.Sprintf("        return %s(%s);\n", op.Name, strings.Join(delegateArgs, ", ")))
+		}
+		sb.WriteString("    }\n\n")
+
+		// 2. Sync with context
+		syncWithCtxDecls := append(append([]string(nil), syncParamDecls...), "java.util.Map<String, String> _tars_ctx")
+		sb.WriteString("    @Override\n")
+		sb.WriteString(fmt.Sprintf("    public %s %s(%s) {\n", returnType, op.Name, strings.Join(syncWithCtxDecls, ", ")))
+		writerExpr := g.emitProxyWriter(&sb, op, true, "        ")
+		readerExpr := g.emitProxyReader(&sb, ns, op, opIdx, boxedReturnType, "        ")
+		if isVoid {
+			sb.WriteString(fmt.Sprintf("        this.invoker.<Void>invokeSync(%q, %s, %s, %s);\n", op.Name, writerExpr, readerExpr, syncCtxExpr))
+		} else if unboxMethod, defaultVal, isPrim := g.primitiveUnboxInfo(op.ReturnType); isPrim {
+			sb.WriteString(fmt.Sprintf("        %s _tars_res = this.invoker.<%s>invokeSync(%q, %s, %s, %s);\n",
+				boxedReturnType, boxedReturnType, op.Name, writerExpr, readerExpr, syncCtxExpr))
+			sb.WriteString(fmt.Sprintf("        return _tars_res != null ? _tars_res.%s() : %s;\n", unboxMethod, defaultVal))
+		} else {
+			sb.WriteString(fmt.Sprintf("        return this.invoker.<%s>invokeSync(%q, %s, %s, %s);\n",
+				boxedReturnType, op.Name, writerExpr, readerExpr, syncCtxExpr))
+		}
+		sb.WriteString("    }\n\n")
+
+		// 3. Async without context
+		asyncDeclsNoCtx := append([]string{callbackClass + " _tars_cb"}, asyncParamDecls...)
+		sb.WriteString("    @Override\n")
+		sb.WriteString(fmt.Sprintf("    public void async_%s(%s) {\n", op.Name, strings.Join(asyncDeclsNoCtx, ", ")))
+		asyncDelegateArgs := append([]string{"_tars_cb"}, asyncArgNames...)
+		asyncDelegateArgs = append(asyncDelegateArgs, "null")
+		sb.WriteString(fmt.Sprintf("        async_%s(%s);\n", op.Name, strings.Join(asyncDelegateArgs, ", ")))
+		sb.WriteString("    }\n\n")
+
+		// 4. Async with context
+		asyncDeclsWithCtx := append(append([]string(nil), asyncDeclsNoCtx...), "java.util.Map<String, String> _tars_ctx")
+		sb.WriteString("    @Override\n")
+		sb.WriteString(fmt.Sprintf("    public void async_%s(%s) {\n", op.Name, strings.Join(asyncDeclsWithCtx, ", ")))
+		asyncWriterExpr := g.emitProxyWriter(&sb, op, false, "        ")
+		sb.WriteString("        java.util.function.Consumer<TarsInputStream> _tars_onSuccess = _tars_cb == null ? null : (_tars_is -> {\n")
+		var cbCallArgs []string
+		if !isVoid {
+			retCache := fmt.Sprintf("_tars_cache_%d_r", opIdx)
+			sb.WriteString(fmt.Sprintf("            %s _tars_ret = %s;\n",
+				returnType, g.genStreamReadExpr("_tars_is", ns, op.ReturnType, retCache, 0, false)))
+			cbCallArgs = append(cbCallArgs, "_tars_ret")
+		}
+		for pIdx, p := range op.Params {
+			if p.IsOut {
+				tag := pIdx + 1
+				paramCache := fmt.Sprintf("_tars_cache_%d_p%d", opIdx, tag)
+				outVar := fmt.Sprintf("_tars_o%d", tag)
+				sb.WriteString(fmt.Sprintf("            %s %s = %s;\n",
+					g.toJavaType(ns, p.Type), outVar, g.genStreamReadExpr("_tars_is", ns, p.Type, paramCache, tag, false)))
+				cbCallArgs = append(cbCallArgs, outVar)
+			}
+		}
+		sb.WriteString(fmt.Sprintf("            _tars_cb.callback_%s(%s);\n", op.Name, strings.Join(cbCallArgs, ", ")))
+		sb.WriteString("        });\n")
+		sb.WriteString(fmt.Sprintf("        this.invoker.invokeAsync(%q, %s, _tars_cb, _tars_onSuccess, %s);\n",
+			op.Name, asyncWriterExpr, asyncCtxExpr))
+		sb.WriteString("    }\n\n")
+
+		// 5. Promise without context
+		sb.WriteString("    @Override\n")
+		sb.WriteString(fmt.Sprintf("    public CompletableFuture<%s> promise_%s(%s) {\n",
+			boxedReturnType, op.Name, strings.Join(syncParamDecls, ", ")))
+		sb.WriteString(fmt.Sprintf("        return promise_%s(%s);\n", op.Name, strings.Join(delegateArgs, ", ")))
+		sb.WriteString("    }\n\n")
+
+		// 6. Promise with context
+		sb.WriteString("    @Override\n")
+		sb.WriteString(fmt.Sprintf("    public CompletableFuture<%s> promise_%s(%s) {\n",
+			boxedReturnType, op.Name, strings.Join(syncWithCtxDecls, ", ")))
+		pWriterExpr := g.emitProxyWriter(&sb, op, true, "        ")
+		pReaderExpr := g.emitProxyReader(&sb, ns, op, opIdx, boxedReturnType, "        ")
+		sb.WriteString(fmt.Sprintf("        return this.invoker.<%s>invokePromise(%q, %s, %s, %s);\n",
+			boxedReturnType, op.Name, pWriterExpr, pReaderExpr, syncCtxExpr))
+		sb.WriteString("    }\n\n")
+	}
+
+	sb.WriteString("}\n")
+
+	dir := filepath.Join(g.baseDir, strings.ReplaceAll(packageName, ".", "/"))
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+
+	filePath := filepath.Join(dir, proxyClass+".java")
+	return os.WriteFile(filePath, []byte(sb.String()), 0644)
+}
+
+func (g *Generator) proxyParamDecls(ns *ast.Namespace, params []*ast.ParamDecl, includeOut bool) []string {
+	var decls []string
+	for pIdx, p := range params {
+		if !includeOut && p.IsOut {
+			continue
+		}
+		varName := fmt.Sprintf("_tars_p%d", pIdx+1)
+		if p.IsOut {
+			decls = append(decls, fmt.Sprintf("Holder<%s> %s", g.toJavaBoxedType(ns, p.Type), varName))
+		} else {
+			decls = append(decls, fmt.Sprintf("%s %s", g.toJavaType(ns, p.Type), varName))
+		}
+	}
+	return decls
+}
+
+func (g *Generator) proxyArgNames(params []*ast.ParamDecl, includeOut bool) []string {
+	var names []string
+	for pIdx, p := range params {
+		if !includeOut && p.IsOut {
+			continue
+		}
+		names = append(names, fmt.Sprintf("_tars_p%d", pIdx+1))
+	}
+	return names
+}
+
+func (g *Generator) proxyCtxExpr(op *ast.Operation, includeOut bool) string {
+	for pIdx, p := range op.Params {
+		if !p.IsRouteKey {
+			continue
+		}
+		if p.IsOut {
+			if !includeOut {
+				continue
+			}
+			v := fmt.Sprintf("_tars_p%d", pIdx+1)
+			return fmt.Sprintf("withRouteKey(_tars_ctx, %s != null ? %s.value : null)", v, v)
+		}
+		return fmt.Sprintf("withRouteKey(_tars_ctx, _tars_p%d)", pIdx+1)
+	}
+	return "_tars_ctx"
+}
+
+func (g *Generator) emitProxyWriter(sb *strings.Builder, op *ast.Operation, includeOut bool, indent string) string {
+	hasWrite := false
+	for _, p := range op.Params {
+		if includeOut || !p.IsOut {
+			hasWrite = true
+			break
+		}
+	}
+	if !hasWrite {
+		return "null"
+	}
+	sb.WriteString(fmt.Sprintf("%sTarsBodyWriter _tars_writer = _tars_os -> {\n", indent))
+	for pIdx, p := range op.Params {
+		if !includeOut && p.IsOut {
+			continue
+		}
+		tag := pIdx + 1
+		varName := fmt.Sprintf("_tars_p%d", tag)
+		if p.IsOut {
+			sb.WriteString(fmt.Sprintf("%s    if (%s != null && %s.value != null) {\n", indent, varName, varName))
+			sb.WriteString(fmt.Sprintf("%s        _tars_os.write(%s.value, %d);\n", indent, varName, tag))
+			sb.WriteString(fmt.Sprintf("%s    }\n", indent))
+		} else {
+			g.writeStreamStmt(sb, "_tars_os", varName, p.Type, tag, indent+"    ")
+		}
+	}
+	sb.WriteString(fmt.Sprintf("%s};\n", indent))
+	return "_tars_writer"
+}
+
+func (g *Generator) emitProxyReader(sb *strings.Builder, ns *ast.Namespace, op *ast.Operation, opIdx int, boxedReturnType string, indent string) string {
+	isVoid := g.isVoidType(op.ReturnType)
+	hasOut := opHasOutParams(op)
+	if isVoid && !hasOut {
+		return "null"
+	}
+	sb.WriteString(fmt.Sprintf("%sTarsBodyReader<%s> _tars_reader = _tars_is -> {\n", indent, boxedReturnType))
+	if !isVoid {
+		retCache := fmt.Sprintf("_tars_cache_%d_r", opIdx)
+		sb.WriteString(fmt.Sprintf("%s    %s _tars_ret = %s;\n",
+			indent, g.toJavaType(ns, op.ReturnType), g.genStreamReadExpr("_tars_is", ns, op.ReturnType, retCache, 0, false)))
+	}
+	for pIdx, p := range op.Params {
+		if !p.IsOut {
+			continue
+		}
+		tag := pIdx + 1
+		varName := fmt.Sprintf("_tars_p%d", tag)
+		paramCache := fmt.Sprintf("_tars_cache_%d_p%d", opIdx, tag)
+		sb.WriteString(fmt.Sprintf("%s    if (%s != null) {\n", indent, varName))
+		sb.WriteString(fmt.Sprintf("%s        %s.value = %s;\n",
+			indent, varName, g.genStreamReadExpr("_tars_is", ns, p.Type, paramCache, tag, false)))
+		sb.WriteString(fmt.Sprintf("%s    }\n", indent))
+	}
+	if !isVoid {
+		sb.WriteString(fmt.Sprintf("%s    return _tars_ret;\n", indent))
+	} else {
+		sb.WriteString(fmt.Sprintf("%s    return null;\n", indent))
+	}
+	sb.WriteString(fmt.Sprintf("%s};\n", indent))
+	return "_tars_reader"
 }
 
 func (g *Generator) generatePrxCallbackFile(ns *ast.Namespace, iface *ast.Interface) error {
@@ -754,13 +1083,20 @@ func (g *Generator) generatePrxCallbackFile(ns *ast.Namespace, iface *ast.Interf
 		returnType := g.toJavaType(ns, op.ReturnType)
 		params := g.callbackParams(ns, op)
 
-		if returnType == "void" || returnType == "Void" {
+		if g.isVoidType(op.ReturnType) || returnType == "void" || returnType == "Void" {
 			sb.WriteString(fmt.Sprintf("    public abstract void callback_%s(%s);\n\n", op.Name, params))
 		} else {
+			retParamName := "ret"
+			for _, p := range op.Params {
+				if p.IsOut && p.Name == "ret" {
+					retParamName = "_tars_ret"
+					break
+				}
+			}
 			if params == "" {
-				sb.WriteString(fmt.Sprintf("    public abstract void callback_%s(%s ret);\n\n", op.Name, returnType))
+				sb.WriteString(fmt.Sprintf("    public abstract void callback_%s(%s %s);\n\n", op.Name, returnType, retParamName))
 			} else {
-				sb.WriteString(fmt.Sprintf("    public abstract void callback_%s(%s ret, %s);\n\n", op.Name, returnType, params))
+				sb.WriteString(fmt.Sprintf("    public abstract void callback_%s(%s %s, %s);\n\n", op.Name, returnType, retParamName, params))
 			}
 		}
 	}
@@ -783,23 +1119,34 @@ func (g *Generator) generateServantFile(ns *ast.Namespace, iface *ast.Interface)
 
 	packageName := g.getPackageName(ns)
 	servantClass := iface.Name + "Servant"
+	dispatcherClass := servantClass + "Dispatcher"
 
 	sb.WriteString(fmt.Sprintf("package %s;\n\n", packageName))
 
-	// Imports
+	// Imports (ONLY from tars-common-api + JDK)
 	sb.WriteString("import com.qq.tars.protocol.annotation.*;\n")
 	sb.WriteString("import com.qq.tars.protocol.tars.annotation.*;\n")
-	sb.WriteString("import com.qq.tars.common.support.Holder;\n\n")
+	sb.WriteString("import com.qq.tars.common.support.Holder;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsDispatchableServant;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;\n\n")
 
 	sb.WriteString("@Servant\n")
-	sb.WriteString(fmt.Sprintf("public interface %s {\n\n", servantClass))
+	sb.WriteString(fmt.Sprintf("public interface %s extends TarsDispatchableServant {\n\n", servantClass))
+
+	sb.WriteString("    @Override\n")
+	sb.WriteString(fmt.Sprintf("    default TarsServantDispatcher<%s> _tarsDispatcher() {\n", servantClass))
+	sb.WriteString(fmt.Sprintf("        return new %s(this);\n", dispatcherClass))
+	sb.WriteString("    }\n\n")
+
+	sb.WriteString("    @Override\n")
+	sb.WriteString(fmt.Sprintf("    default TarsServantDispatcher<%s> _tarsDispatcher(Object target) {\n", servantClass))
+	sb.WriteString(fmt.Sprintf("        return new %s((%s) target);\n", dispatcherClass, servantClass))
+	sb.WriteString("    }\n\n")
 
 	for _, op := range iface.Operations {
 		returnType := "void"
-		if op.ReturnType != nil {
-			if bt, ok := op.ReturnType.(*ast.BuiltinType); !ok || bt.Kind != ast.KindVoid {
-				returnType = g.toJavaType(ns, op.ReturnType)
-			}
+		if !g.isVoidType(op.ReturnType) {
+			returnType = g.toJavaType(ns, op.ReturnType)
 		}
 
 		sb.WriteString(fmt.Sprintf("    %s %s(%s);\n\n", returnType, op.Name, g.operationParams(ns, op.Params, nil, true)))
@@ -813,6 +1160,173 @@ func (g *Generator) generateServantFile(ns *ast.Namespace, iface *ast.Interface)
 	}
 
 	filePath := filepath.Join(dir, servantClass+".java")
+	return os.WriteFile(filePath, []byte(sb.String()), 0644)
+}
+
+func (g *Generator) generateServantDispatcherFile(ns *ast.Namespace, iface *ast.Interface) error {
+	var sb strings.Builder
+	g.cacheCounter = 0
+
+	g.printHead(&sb)
+
+	packageName := g.getPackageName(ns)
+	servantClass := iface.Name + "Servant"
+	dispatcherClass := servantClass + "Dispatcher"
+
+	sb.WriteString(fmt.Sprintf("package %s;\n\n", packageName))
+
+	// Imports (ONLY from tars-common-api + JDK)
+	sb.WriteString("import com.qq.tars.common.support.Holder;\n")
+	sb.WriteString("import com.qq.tars.protocol.tars.TarsInputStream;\n")
+	sb.WriteString("import com.qq.tars.protocol.tars.TarsOutputStream;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsServantDispatcher;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsServantRequest;\n")
+	sb.WriteString("import com.qq.tars.rpc.protocol.tars.TarsServantResponse;\n")
+	sb.WriteString("import java.nio.charset.Charset;\n\n")
+
+	sb.WriteString(fmt.Sprintf("public final class %s implements TarsServantDispatcher<%s> {\n\n", dispatcherClass, servantClass))
+
+	sb.WriteString("    private static final byte[] _TARS_EMPTY_BYTES = new byte[0];\n\n")
+	sb.WriteString(fmt.Sprintf("    private final %s _tars_impl;\n\n", servantClass))
+
+	// Collect static cache vars for complex parameter types across all operations
+	var caches []rpcCacheEntry
+	for opIdx, op := range iface.Operations {
+		for pIdx, p := range op.Params {
+			if g.needsRpcCacheVar(p.Type) {
+				caches = append(caches, rpcCacheEntry{
+					name: fmt.Sprintf("_tars_cache_%d_p%d", opIdx, pIdx+1),
+					typ:  p.Type,
+				})
+			}
+		}
+	}
+
+	if len(caches) > 0 {
+		for _, c := range caches {
+			sb.WriteString(fmt.Sprintf("    private static final %s %s;\n", g.toJavaType(ns, c.typ), c.name))
+		}
+		sb.WriteString("\n    static {\n")
+		for _, c := range caches {
+			g.genCacheVar(ns, &sb, c.name, true, c.typ, "        ")
+		}
+		sb.WriteString("    }\n\n")
+	}
+
+	// Constructor
+	sb.WriteString(fmt.Sprintf("    public %s(%s impl) {\n", dispatcherClass, servantClass))
+	sb.WriteString("        this._tars_impl = impl;\n")
+	sb.WriteString("    }\n\n")
+
+	// apiClass()
+	sb.WriteString("    @Override\n")
+	sb.WriteString(fmt.Sprintf("    public Class<%s> apiClass() {\n", servantClass))
+	sb.WriteString(fmt.Sprintf("        return %s.class;\n", servantClass))
+	sb.WriteString("    }\n\n")
+
+	// servantImpl()
+	sb.WriteString("    @Override\n")
+	sb.WriteString(fmt.Sprintf("    public %s servantImpl() {\n", servantClass))
+	sb.WriteString("        return this._tars_impl;\n")
+	sb.WriteString("    }\n\n")
+
+	// dispatch()
+	sb.WriteString("    @Override\n")
+	sb.WriteString("    @SuppressWarnings(\"unchecked\")\n")
+	sb.WriteString("    public TarsBodyWriter dispatch(\n")
+	sb.WriteString("            TarsServantRequest _tars_req,\n")
+	sb.WriteString("            TarsInputStream _tars_is,\n")
+	sb.WriteString("            TarsServantResponse _tars_resp,\n")
+	sb.WriteString("            Charset _tars_charset) throws Throwable {\n")
+	sb.WriteString("        if (_tars_is != null && _tars_charset != null) {\n")
+	sb.WriteString("            _tars_is.setServerEncoding(_tars_charset);\n")
+	sb.WriteString("        }\n")
+	sb.WriteString("        String _tars_func = _tars_req.getFunctionName();\n")
+	sb.WriteString("        if (_tars_func == null) {\n")
+	sb.WriteString("            return TarsServantDispatcher.NO_FUNC;\n")
+	sb.WriteString("        }\n")
+	sb.WriteString("        switch (_tars_func) {\n")
+
+	for opIdx, op := range iface.Operations {
+		isVoid := g.isVoidType(op.ReturnType)
+		hasOut := opHasOutParams(op)
+
+		sb.WriteString(fmt.Sprintf("            case %q: {\n", op.Name))
+
+		if len(op.Params) > 0 {
+			sb.WriteString("                if (_tars_is == null) {\n")
+			sb.WriteString("                    _tars_is = new TarsInputStream(_TARS_EMPTY_BYTES);\n")
+			sb.WriteString("                    if (_tars_charset != null) {\n")
+			sb.WriteString("                        _tars_is.setServerEncoding(_tars_charset);\n")
+			sb.WriteString("                    }\n")
+			sb.WriteString("                }\n")
+		}
+
+		var callArgs []string
+		for pIdx, p := range op.Params {
+			tag := pIdx + 1
+			varName := fmt.Sprintf("_tars_p%d", tag)
+			cacheName := fmt.Sprintf("_tars_cache_%d_p%d", opIdx, tag)
+			readExpr := g.genStreamReadExpr("_tars_is", ns, p.Type, cacheName, tag, false)
+
+			if p.IsOut {
+				boxedType := g.toJavaBoxedType(ns, p.Type)
+				sb.WriteString(fmt.Sprintf("                final Holder<%s> %s = new Holder<%s>(%s);\n",
+					boxedType, varName, boxedType, readExpr))
+			} else {
+				javaType := g.toJavaType(ns, p.Type)
+				sb.WriteString(fmt.Sprintf("                %s %s = %s;\n", javaType, varName, readExpr))
+			}
+			callArgs = append(callArgs, varName)
+		}
+
+		if isVoid {
+			sb.WriteString(fmt.Sprintf("                this._tars_impl.%s(%s);\n", op.Name, strings.Join(callArgs, ", ")))
+		} else {
+			retJavaType := g.toJavaType(ns, op.ReturnType)
+			sb.WriteString(fmt.Sprintf("                final %s _tars_ret = this._tars_impl.%s(%s);\n",
+				retJavaType, op.Name, strings.Join(callArgs, ", ")))
+		}
+
+		sb.WriteString("                if (_tars_resp != null && _tars_resp.isAsyncMode()) {\n")
+		sb.WriteString("                    return null;\n")
+		sb.WriteString("                }\n")
+
+		if isVoid && !hasOut {
+			sb.WriteString("                return null;\n")
+		} else {
+			sb.WriteString("                return _tars_os -> {\n")
+			if !isVoid {
+				g.writeStreamStmt(&sb, "_tars_os", "_tars_ret", op.ReturnType, 0, "                    ")
+			}
+			for pIdx, p := range op.Params {
+				if p.IsOut {
+					tag := pIdx + 1
+					varName := fmt.Sprintf("_tars_p%d", tag)
+					sb.WriteString(fmt.Sprintf("                    if (%s.value != null) {\n", varName))
+					sb.WriteString(fmt.Sprintf("                        _tars_os.write(%s.value, %d);\n", varName, tag))
+					sb.WriteString("                    }\n")
+				}
+			}
+			sb.WriteString("                };\n")
+		}
+
+		sb.WriteString("            }\n")
+	}
+
+	sb.WriteString("            default:\n")
+	sb.WriteString("                return TarsServantDispatcher.NO_FUNC;\n")
+	sb.WriteString("        }\n")
+	sb.WriteString("    }\n")
+	sb.WriteString("}\n")
+
+	dir := filepath.Join(g.baseDir, strings.ReplaceAll(packageName, ".", "/"))
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+
+	filePath := filepath.Join(dir, dispatcherClass+".java")
 	return os.WriteFile(filePath, []byte(sb.String()), 0644)
 }
 
@@ -1094,8 +1608,119 @@ func (g *Generator) isByteVector(v *ast.VectorType) bool {
 	return ok && bt.Kind == ast.KindByte && !bt.IsUnsigned
 }
 
+func (g *Generator) isVoidType(t ast.Type) bool {
+	if t == nil {
+		return true
+	}
+	bt, ok := t.(*ast.BuiltinType)
+	return ok && bt.Kind == ast.KindVoid
+}
+
+func (g *Generator) needsRpcCacheVar(t ast.Type) bool {
+	if t == nil || g.isVoidType(t) || g.isStringType(t) || g.isEnum(t) || g.isStringMapType(t) {
+		return false
+	}
+	if vt, ok := t.(*ast.VectorType); ok {
+		return !g.isByteVector(vt)
+	}
+	return g.isCustomType(t) || g.isMapType(t)
+}
+
+func (g *Generator) genStreamReadExpr(streamVar string, ns *ast.Namespace, t ast.Type, cacheVar string, tag int, isRequire bool) string {
+	if g.isStringType(t) {
+		return fmt.Sprintf("%s.readString(%d, %t)", streamVar, tag, isRequire)
+	}
+	if g.isStringMapType(t) {
+		return fmt.Sprintf("%s.readStringMap(%d, %t)", streamVar, tag, isRequire)
+	}
+	if g.isMapType(t) {
+		return fmt.Sprintf("%s.readMap(%s, %d, %t)", streamVar, cacheVar, tag, isRequire)
+	}
+	if vt, ok := t.(*ast.VectorType); ok {
+		if g.isByteVector(vt) {
+			return fmt.Sprintf("%s.read((byte[]) null, %d, %t)", streamVar, tag, isRequire)
+		}
+		return fmt.Sprintf("%s.readArray(%s, %d, %t)", streamVar, cacheVar, tag, isRequire)
+	}
+	if g.isEnum(t) {
+		return fmt.Sprintf("%s.read(0, %d, %t)", streamVar, tag, isRequire)
+	}
+	if g.isCustomType(t) {
+		return fmt.Sprintf("(%s) %s.read(%s, %d, %t)", g.toJavaType(ns, t), streamVar, cacheVar, tag, isRequire)
+	}
+	if bt, ok := t.(*ast.BuiltinType); ok {
+		return fmt.Sprintf("%s.read(%s, %d, %t)", streamVar, g.getBuiltinDefault(bt), tag, isRequire)
+	}
+	return fmt.Sprintf("(%s) %s.read(%s, %d, %t)", g.toJavaType(ns, t), streamVar, cacheVar, tag, isRequire)
+}
+
+func (g *Generator) writeStreamStmt(sb *strings.Builder, streamVar string, expr string, t ast.Type, tag int, indent string) {
+	if g.typeCanBeNull(t) {
+		sb.WriteString(fmt.Sprintf("%sif (%s != null) {\n", indent, expr))
+		sb.WriteString(fmt.Sprintf("%s    %s.write(%s, %d);\n", indent, streamVar, expr, tag))
+		sb.WriteString(fmt.Sprintf("%s}\n", indent))
+	} else {
+		sb.WriteString(fmt.Sprintf("%s%s.write(%s, %d);\n", indent, streamVar, expr, tag))
+	}
+}
+
+func (g *Generator) primitiveUnboxInfo(t ast.Type) (string, string, bool) {
+	if g.isStringType(t) {
+		return "", "", false
+	}
+	if g.isEnum(t) {
+		return "intValue", "0", true
+	}
+	if bt, ok := t.(*ast.BuiltinType); ok {
+		switch bt.Kind {
+		case ast.KindBool:
+			return "booleanValue", "false", true
+		case ast.KindByte:
+			if bt.IsUnsigned {
+				return "shortValue", "(short)0", true
+			}
+			return "byteValue", "(byte)0", true
+		case ast.KindShort:
+			return "shortValue", "(short)0", true
+		case ast.KindInt:
+			return "intValue", "0", true
+		case ast.KindLong:
+			return "longValue", "0L", true
+		case ast.KindFloat:
+			return "floatValue", "0F", true
+		case ast.KindDouble:
+			return "doubleValue", "0D", true
+		}
+	}
+	return "", "", false
+}
+
+func opHasOutParams(op *ast.Operation) bool {
+	for _, p := range op.Params {
+		if p.IsOut {
+			return true
+		}
+	}
+	return false
+}
+
+func hasParamName(params []*ast.ParamDecl, name string, includeOut bool) bool {
+	for _, p := range params {
+		if !includeOut && p.IsOut {
+			continue
+		}
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *Generator) isEnum(t ast.Type) bool {
 	if ct, ok := t.(*ast.CustomType); ok {
+		if ct.Namespace != "" {
+			return g.enums[ct.Name]
+		}
 		return g.enums[ct.Name] || g.enums[ct.TypeName_]
 	}
 	return false

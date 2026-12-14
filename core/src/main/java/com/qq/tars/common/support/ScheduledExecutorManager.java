@@ -20,6 +20,7 @@ import com.qq.tars.common.util.Constants;
 import com.qq.tars.common.util.concurrent.TaskThreadFactory;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -33,115 +34,148 @@ import java.util.concurrent.TimeoutException;
 
 public final class ScheduledExecutorManager implements ScheduledExecutorService {
 
-    private final static ScheduledExecutorManager instance = new ScheduledExecutorManager();
+    private static final class InstanceHolder {
+        static final ScheduledExecutorManager INSTANCE = new ScheduledExecutorManager();
+    }
 
-    private final ScheduledThreadPoolExecutor taskExecutor = new ScheduledThreadPoolExecutor(4);
+    private volatile ScheduledThreadPoolExecutor taskExecutor;
 
     private ScheduledExecutorManager() {
-        this.taskExecutor.setThreadFactory(new TaskThreadFactory("tars-schedule-executor-"));
-        this.taskExecutor.setRemoveOnCancelPolicy(true);
     }
 
     public static ScheduledExecutorManager getInstance() {
-        return instance;
+        return InstanceHolder.INSTANCE;
+    }
+
+    private ScheduledThreadPoolExecutor executor() {
+        ScheduledThreadPoolExecutor exec = this.taskExecutor;
+        if (exec == null) {
+            synchronized (this) {
+                exec = this.taskExecutor;
+                if (exec == null) {
+                    exec = new ScheduledThreadPoolExecutor(4);
+                    exec.setThreadFactory(new TaskThreadFactory("tars-schedule-executor-"));
+                    exec.setRemoveOnCancelPolicy(true);
+                    this.taskExecutor = exec;
+                }
+            }
+        }
+        return exec;
     }
 
     @Override
     public void shutdown() {
-        taskExecutor.shutdown();
+        ScheduledThreadPoolExecutor exec = this.taskExecutor;
+        if (exec != null) {
+            exec.shutdown();
+        }
     }
 
     @Override
     public List<Runnable> shutdownNow() {
-        return taskExecutor.shutdownNow();
+        ScheduledThreadPoolExecutor exec = this.taskExecutor;
+        return exec != null ? exec.shutdownNow() : Collections.emptyList();
     }
 
     @Override
     public boolean isShutdown() {
-        return taskExecutor.isShutdown();
+        ScheduledThreadPoolExecutor exec = this.taskExecutor;
+        return exec != null && exec.isShutdown();
     }
 
     @Override
     public boolean isTerminated() {
-        return taskExecutor.isTerminated();
+        ScheduledThreadPoolExecutor exec = this.taskExecutor;
+        return exec == null || exec.isTerminated();
     }
 
     @Override
     public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
-        return taskExecutor.awaitTermination(timeout, unit);
+        ScheduledThreadPoolExecutor exec = this.taskExecutor;
+        return exec == null || exec.awaitTermination(timeout, unit);
     }
 
     @Override
     public <T> Future<T> submit(Callable<T> task) {
-        checkMaxSize();
-        return taskExecutor.submit(task);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.submit(task);
     }
 
     @Override
     public <T> Future<T> submit(Runnable task, T result) {
-        checkMaxSize();
-        return taskExecutor.submit(task, result);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.submit(task, result);
     }
 
     @Override
     public Future<?> submit(Runnable task) {
-        checkMaxSize();
-        return taskExecutor.submit(task);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.submit(task);
     }
 
     @Override
     public <T> List<Future<T>> invokeAll(Collection<? extends Callable<T>> tasks) throws InterruptedException {
-        return taskExecutor.invokeAll(tasks);
+        return executor().invokeAll(tasks);
     }
 
     @Override
-    public <T> List<Future<T>> invokeAll(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit) throws InterruptedException {
-        return taskExecutor.invokeAll(tasks, timeout, unit);
+    public <T> List<Future<T>> invokeAll(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit)
+            throws InterruptedException {
+        return executor().invokeAll(tasks, timeout, unit);
     }
 
     @Override
     public <T> T invokeAny(Collection<? extends Callable<T>> tasks) throws InterruptedException, ExecutionException {
-        return taskExecutor.invokeAny(tasks);
+        return executor().invokeAny(tasks);
     }
 
     @Override
-    public <T> T invokeAny(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
-        return taskExecutor.invokeAny(tasks, timeout, unit);
+    public <T> T invokeAny(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        return executor().invokeAny(tasks, timeout, unit);
     }
 
     @Override
     public void execute(Runnable command) {
-        checkMaxSize();
-        taskExecutor.execute(command);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        exec.execute(command);
     }
 
     @Override
     public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
-        checkMaxSize();
-        return taskExecutor.schedule(command, delay, unit);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.schedule(command, delay, unit);
     }
 
     @Override
     public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
-        checkMaxSize();
-        return taskExecutor.schedule(callable, delay, unit);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.schedule(callable, delay, unit);
     }
 
     @Override
     public ScheduledFuture<?> scheduleAtFixedRate(Runnable command, long initialDelay, long period, TimeUnit unit) {
-        checkMaxSize();
-        return taskExecutor.scheduleAtFixedRate(command, initialDelay, period, unit);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.scheduleAtFixedRate(command, initialDelay, period, unit);
     }
 
     @Override
     public ScheduledFuture<?> scheduleWithFixedDelay(Runnable command, long initialDelay, long delay, TimeUnit unit) {
-        checkMaxSize();
-        return taskExecutor.scheduleWithFixedDelay(command, initialDelay, delay, unit);
+        ScheduledThreadPoolExecutor exec = executor();
+        checkMaxSize(exec);
+        return exec.scheduleWithFixedDelay(command, initialDelay, delay, unit);
     }
 
-    private void checkMaxSize() throws RejectedExecutionException {
+    private void checkMaxSize(ScheduledThreadPoolExecutor exec) throws RejectedExecutionException {
         int maxQueueSize = Constants.default_background_queuesize;
-        if (taskExecutor.getQueue().size() >= maxQueueSize) {
+        if (exec.getQueue().size() >= maxQueueSize) {
             throw new RejectedExecutionException("the queue is full, the max queue size is " + maxQueueSize);
         }
     }

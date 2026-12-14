@@ -5,6 +5,7 @@ import com.qq.tars.client.rpc.*;
 import com.qq.tars.common.util.VirtualThreadSupport;
 import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.common.Url;
+import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.server.config.ServantAdapterConfig;
 import com.qq.tars.server.core.Processor;
@@ -126,13 +127,19 @@ public class NettyTransporterFactory implements TransporterFactory {
         }
 
         private void processAndWrite(Channel channel, Request request) {
-            Response response = processor.process(request, channel);
-            if (response != null && !response.isAsyncMode() && channel.isWritable()) {
-                if (response instanceof TarsServantResponse
-                        && ((TarsServantResponse) response).getPacketType() == TarsHelper.ONEWAY) {
-                    return;
+            try {
+                Response response = processor.process(request, channel);
+                if (response != null && !response.isAsyncMode() && channel.isWritable()) {
+                    if (response instanceof TarsServantResponse
+                            && ((TarsServantResponse) response).getPacketType() == TarsHelper.ONEWAY) {
+                        return;
+                    }
+                    channel.writeAndFlush(response, channel.voidPromise());
                 }
-                channel.writeAndFlush(response, channel.voidPromise());
+            } finally {
+                if (request instanceof TarsServantRequest) {
+                    ((TarsServantRequest) request).releaseBody();
+                }
             }
         }
 

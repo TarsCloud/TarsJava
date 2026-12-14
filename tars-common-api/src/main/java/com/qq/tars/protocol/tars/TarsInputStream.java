@@ -17,7 +17,6 @@
 package com.qq.tars.protocol.tars;
 
 
-import com.qq.tars.common.util.BeanAccessor;
 import com.qq.tars.common.util.HexUtil;
 import com.qq.tars.protocol.tars.exc.TarsDecodeException;
 import com.qq.tars.protocol.util.TarsHelper;
@@ -26,10 +25,10 @@ import io.netty.buffer.Unpooled;
 import io.netty.util.concurrent.FastThreadLocal;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import io.netty.util.internal.PlatformDependent;
-import sun.misc.Unsafe;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.reflect.Array;
-import java.lang.reflect.Constructor;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
@@ -43,10 +42,11 @@ import java.util.Map;
 
 public final class TarsInputStream {
     private static final byte[] EMPTY_BYTES = new byte[0];
-    private static final Unsafe UNSAFE = BeanAccessor.getUnsafeInstance();
-    private static final long ARRAY_BYTE_BASE_OFFSET = UNSAFE != null ? Unsafe.ARRAY_BYTE_BASE_OFFSET : 0L;
     private static final boolean BIG_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.BIG_ENDIAN;
-    private static final boolean FAST_UNSAFE = UNSAFE != null && PlatformDependent.isUnaligned();
+    private static final boolean FAST_DIRECT = PlatformDependent.hasUnsafe() && PlatformDependent.isUnaligned();
+    private static final VarHandle SHORT_BE = MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.BIG_ENDIAN);
+    private static final VarHandle INT_BE = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
+    private static final VarHandle LONG_BE = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
     private static final FastThreadLocal<byte[]> THREAD_LOCAL_STR_BUF = new FastThreadLocal<byte[]>() {
         @Override
         protected byte[] initialValue() {
@@ -55,8 +55,9 @@ public final class TarsInputStream {
     };
 
     private ByteBuf bs;
-    private Object baseObj;
-    private long baseAddr;
+    private byte[] arr;
+    private int arrOffset;
+    private long memAddr;
     private int pos;
     private int limit;
     private byte[] strBuf;
@@ -120,75 +121,86 @@ public final class TarsInputStream {
         if (startPos < 0 || startPos > arr.length) {
             throw new IndexOutOfBoundsException("pos: " + startPos + ", length: " + arr.length);
         }
-        if (FAST_UNSAFE) {
-            this.bs = null;
-            this.baseObj = arr;
-            this.baseAddr = ARRAY_BYTE_BASE_OFFSET;
-            this.pos = startPos;
-            this.limit = arr.length;
-        } else {
-            this.bs = Unpooled.wrappedBuffer(arr);
-            if (startPos != 0) {
-                this.bs.readerIndex(startPos);
-            }
-            this.baseObj = null;
-            this.baseAddr = 0L;
-            this.pos = 0;
-            this.limit = 0;
-        }
+        this.bs = null;
+        this.arr = arr;
+        this.arrOffset = 0;
+        this.memAddr = 0L;
+        this.pos = startPos;
+        this.limit = arr.length;
     }
 
     private void initFromByteBuf(ByteBuf buf) {
         this.bs = buf;
-        if (FAST_UNSAFE && buf != null) {
+        if (buf != null) {
             if (buf.hasArray()) {
-                this.baseObj = buf.array();
-                this.baseAddr = ARRAY_BYTE_BASE_OFFSET + buf.arrayOffset();
+                this.arr = buf.array();
+                this.arrOffset = buf.arrayOffset();
+                this.memAddr = 0L;
                 this.pos = buf.readerIndex();
                 this.limit = buf.writerIndex();
                 return;
             }
-            if (buf.hasMemoryAddress()) {
-                this.baseObj = null;
-                this.baseAddr = buf.memoryAddress();
+            if (FAST_DIRECT && buf.hasMemoryAddress()) {
+                this.arr = null;
+                this.arrOffset = 0;
+                this.memAddr = buf.memoryAddress();
                 this.pos = buf.readerIndex();
                 this.limit = buf.writerIndex();
                 return;
             }
         }
-        this.baseObj = null;
-        this.baseAddr = 0L;
+        this.arr = null;
+        this.arrOffset = 0;
+        this.memAddr = 0L;
         this.pos = 0;
         this.limit = 0;
     }
 
     private int remaining() {
-        return this.baseAddr != 0L ? (this.limit - this.pos) : this.bs.readableBytes();
+        return (this.arr != null || this.memAddr != 0L) ? (this.limit - this.pos) : this.bs.readableBytes();
     }
 
     private byte readByteFast() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (p >= this.limit) {
                 throwUnderflow(1);
             }
             this.pos = p + 1;
-            return UNSAFE.getByte(this.baseObj, base + p);
+            return a[this.arrOffset + p];
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                throwUnderflow(1);
+            }
+            this.pos = p + 1;
+            return PlatformDependent.getByte(addr + p);
         }
         ensureReadable(1);
         return bs.readByte();
     }
 
     private short readShortFast() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (this.limit - p < 2) {
                 throwUnderflow(2);
             }
             this.pos = p + 2;
-            short v = UNSAFE.getShort(this.baseObj, base + p);
+            return (short) SHORT_BE.get(a, this.arrOffset + p);
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (this.limit - p < 2) {
+                throwUnderflow(2);
+            }
+            this.pos = p + 2;
+            short v = PlatformDependent.getShort(addr + p);
             return BIG_ENDIAN ? v : Short.reverseBytes(v);
         }
         ensureReadable(2);
@@ -196,14 +208,23 @@ public final class TarsInputStream {
     }
 
     private int readIntFast() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (this.limit - p < 4) {
                 throwUnderflow(4);
             }
             this.pos = p + 4;
-            int v = UNSAFE.getInt(this.baseObj, base + p);
+            return (int) INT_BE.get(a, this.arrOffset + p);
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (this.limit - p < 4) {
+                throwUnderflow(4);
+            }
+            this.pos = p + 4;
+            int v = PlatformDependent.getInt(addr + p);
             return BIG_ENDIAN ? v : Integer.reverseBytes(v);
         }
         ensureReadable(4);
@@ -211,14 +232,23 @@ public final class TarsInputStream {
     }
 
     private long readLongFast() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (this.limit - p < 8) {
                 throwUnderflow(8);
             }
             this.pos = p + 8;
-            long v = UNSAFE.getLong(this.baseObj, base + p);
+            return (long) LONG_BE.get(a, this.arrOffset + p);
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (this.limit - p < 8) {
+                throwUnderflow(8);
+            }
+            this.pos = p + 8;
+            long v = PlatformDependent.getLong(addr + p);
             return BIG_ENDIAN ? v : Long.reverseBytes(v);
         }
         ensureReadable(8);
@@ -227,14 +257,26 @@ public final class TarsInputStream {
 
     private void readBytesInto(byte[] dst) {
         int len = dst.length;
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (len > this.limit - p) {
                 throwUnderflow(len);
             }
             if (len > 0) {
-                UNSAFE.copyMemory(this.baseObj, base + p, dst, ARRAY_BYTE_BASE_OFFSET, len);
+                System.arraycopy(a, this.arrOffset + p, dst, 0, len);
+                this.pos = p + len;
+            }
+            return;
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (len > this.limit - p) {
+                throwUnderflow(len);
+            }
+            if (len > 0) {
+                PlatformDependent.copyMemory(addr + p, dst, 0, len);
                 this.pos = p + len;
             }
             return;
@@ -261,20 +303,41 @@ public final class TarsInputStream {
     }
 
     public void readHead(HeadData hd) {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (p >= this.limit) {
                 throw new TarsDecodeException("buffer underflow while reading head.");
             }
-            byte b = UNSAFE.getByte(this.baseObj, base + p);
+            int off = this.arrOffset;
+            byte b = a[off + p];
             hd.type = (byte) (b & 15);
             hd.tag = ((b & (15 << 4)) >> 4);
             if (hd.tag == 15) {
                 if (this.limit - p < 2) {
                     throw new TarsDecodeException("buffer underflow while reading extended tag.");
                 }
-                hd.tag = UNSAFE.getByte(this.baseObj, base + p + 1) & 0x00ff;
+                hd.tag = a[off + p + 1] & 0x00ff;
+                this.pos = p + 2;
+                return;
+            }
+            this.pos = p + 1;
+            return;
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                throw new TarsDecodeException("buffer underflow while reading head.");
+            }
+            byte b = PlatformDependent.getByte(addr + p);
+            hd.type = (byte) (b & 15);
+            hd.tag = ((b & (15 << 4)) >> 4);
+            if (hd.tag == 15) {
+                if (this.limit - p < 2) {
+                    throw new TarsDecodeException("buffer underflow while reading extended tag.");
+                }
+                hd.tag = PlatformDependent.getByte(addr + p + 1) & 0x00ff;
                 this.pos = p + 2;
                 return;
             }
@@ -285,13 +348,32 @@ public final class TarsInputStream {
     }
 
     private byte readHeadType() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (p >= this.limit) {
                 throw new TarsDecodeException("buffer underflow while reading head.");
             }
-            byte b = UNSAFE.getByte(this.baseObj, base + p);
+            byte b = a[this.arrOffset + p];
+            byte type = (byte) (b & 15);
+            int tag = (b & 0xf0) >>> 4;
+            if (tag == 15) {
+                if (this.limit - p < 2) {
+                    throw new TarsDecodeException("buffer underflow while reading extended tag.");
+                }
+                this.pos = p + 2;
+                return type;
+            }
+            this.pos = p + 1;
+            return type;
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                throw new TarsDecodeException("buffer underflow while reading head.");
+            }
+            byte b = PlatformDependent.getByte(addr + p);
             byte type = (byte) (b & 15);
             int tag = (b & 0xf0) >>> 4;
             if (tag == 15) {
@@ -323,18 +405,22 @@ public final class TarsInputStream {
         if (len == 0) {
             return "";
         }
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (len < 0 || len > this.limit - p) {
                 throwUnderflow(len);
             }
             this.pos = p + len;
-            Object obj = this.baseObj;
-            if (obj != null) {
-                int offset = (int) (base - ARRAY_BYTE_BASE_OFFSET) + p;
-                return new String((byte[]) obj, offset, len, sServerEncoding);
+            return new String(a, this.arrOffset + p, len, sServerEncoding);
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (len < 0 || len > this.limit - p) {
+                throwUnderflow(len);
             }
+            this.pos = p + len;
             byte[] tmp;
             if (len <= 1024 && FastThreadLocalThread.currentThreadHasFastThreadLocal()) {
                 tmp = THREAD_LOCAL_STR_BUF.get();
@@ -347,7 +433,7 @@ public final class TarsInputStream {
             } else {
                 tmp = new byte[len];
             }
-            UNSAFE.copyMemory(null, base + p, tmp, ARRAY_BYTE_BASE_OFFSET, len);
+            PlatformDependent.copyMemory(addr + p, tmp, 0, len);
             return new String(tmp, 0, len, sServerEncoding);
         }
         ensureReadable(len);
@@ -374,7 +460,7 @@ public final class TarsInputStream {
     }
 
     private void skip(int len) {
-        if (this.baseAddr != 0L) {
+        if (this.arr != null || this.memAddr != 0L) {
             if (len < 0 || len > this.limit - this.pos) {
                 throwUnderflow(len);
             }
@@ -386,13 +472,13 @@ public final class TarsInputStream {
     }
 
     byte skipToTagAndReadType(int tag) {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
             if (p >= this.limit) {
                 return -1;
             }
-            byte b = UNSAFE.getByte(this.baseObj, base + p);
+            byte b = a[this.arrOffset + p];
             byte type = (byte) (b & 15);
             int fieldTag = (b & 0xf0) >>> 4;
             if (fieldTag < 15) {
@@ -407,18 +493,41 @@ public final class TarsInputStream {
                     return -1;
                 }
             }
-            return skipToTagAndReadTypeSlowFast(tag);
+            return skipToTagAndReadTypeSlowArray(tag);
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int p = this.pos;
+            if (p >= this.limit) {
+                return -1;
+            }
+            byte b = PlatformDependent.getByte(addr + p);
+            byte type = (byte) (b & 15);
+            int fieldTag = (b & 0xf0) >>> 4;
+            if (fieldTag < 15) {
+                if (type == TarsStructBase.STRUCT_END) {
+                    return -1;
+                }
+                if (fieldTag == tag) {
+                    this.pos = p + 1;
+                    return type;
+                }
+                if (tag < fieldTag) {
+                    return -1;
+                }
+            }
+            return skipToTagAndReadTypeSlowDirect(tag);
         }
         return skipToTagAndReadTypeBuf(tag);
     }
 
-    private byte skipToTagAndReadTypeSlowFast(int tag) {
+    private byte skipToTagAndReadTypeSlowArray(int tag) {
         try {
-            long base = this.baseAddr;
-            Object obj = this.baseObj;
+            byte[] a = this.arr;
+            int off = this.arrOffset;
             while (this.pos < this.limit) {
                 int p = this.pos;
-                byte b = UNSAFE.getByte(obj, base + p);
+                byte b = a[off + p];
                 byte type = (byte) (b & 15);
                 int fieldTag = (b & 0xf0) >>> 4;
                 int headLen = 1;
@@ -426,7 +535,41 @@ public final class TarsInputStream {
                     if (this.limit - p < 2) {
                         return -1;
                     }
-                    fieldTag = UNSAFE.getByte(obj, base + p + 1) & 0xff;
+                    fieldTag = a[off + p + 1] & 0xff;
+                    headLen = 2;
+                }
+                if (type == TarsStructBase.STRUCT_END) {
+                    return -1;
+                }
+                if (tag <= fieldTag) {
+                    if (tag == fieldTag) {
+                        this.pos = p + headLen;
+                        return type;
+                    }
+                    return -1;
+                }
+                this.pos = p + headLen;
+                skipField(type);
+            }
+        } catch (TarsDecodeException | BufferUnderflowException | IndexOutOfBoundsException e) {
+        }
+        return -1;
+    }
+
+    private byte skipToTagAndReadTypeSlowDirect(int tag) {
+        try {
+            long addr = this.memAddr;
+            while (this.pos < this.limit) {
+                int p = this.pos;
+                byte b = PlatformDependent.getByte(addr + p);
+                byte type = (byte) (b & 15);
+                int fieldTag = (b & 0xf0) >>> 4;
+                int headLen = 1;
+                if (fieldTag == 15) {
+                    if (this.limit - p < 2) {
+                        return -1;
+                    }
+                    fieldTag = PlatformDependent.getByte(addr + p + 1) & 0xff;
                     headLen = 2;
                 }
                 if (type == TarsStructBase.STRUCT_END) {
@@ -482,13 +625,13 @@ public final class TarsInputStream {
     }
 
     public boolean skipToTag(int tag) {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             try {
-                Object obj = this.baseObj;
+                int off = this.arrOffset;
                 while (this.pos < this.limit) {
                     int p = this.pos;
-                    byte b = UNSAFE.getByte(obj, base + p);
+                    byte b = a[off + p];
                     byte type = (byte) (b & 15);
                     int fieldTag = (b & 0xf0) >>> 4;
                     int headLen = 1;
@@ -496,7 +639,36 @@ public final class TarsInputStream {
                         if (this.limit - p < 2) {
                             return false;
                         }
-                        fieldTag = UNSAFE.getByte(obj, base + p + 1) & 0xff;
+                        fieldTag = a[off + p + 1] & 0xff;
+                        headLen = 2;
+                    }
+                    if (type == TarsStructBase.STRUCT_END) {
+                        return false;
+                    }
+                    if (tag <= fieldTag) {
+                        return tag == fieldTag;
+                    }
+                    this.pos = p + headLen;
+                    skipField(type);
+                }
+            } catch (TarsDecodeException | BufferUnderflowException | IndexOutOfBoundsException e) {
+            }
+            return false;
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            try {
+                while (this.pos < this.limit) {
+                    int p = this.pos;
+                    byte b = PlatformDependent.getByte(addr + p);
+                    byte type = (byte) (b & 15);
+                    int fieldTag = (b & 0xf0) >>> 4;
+                    int headLen = 1;
+                    if (fieldTag == 15) {
+                        if (this.limit - p < 2) {
+                            return false;
+                        }
+                        fieldTag = PlatformDependent.getByte(addr + p + 1) & 0xff;
                         headLen = 2;
                     }
                     if (type == TarsStructBase.STRUCT_END) {
@@ -542,18 +714,27 @@ public final class TarsInputStream {
     }
 
     public void skipToStructEnd() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int p = this.pos;
-            if (p < this.limit && UNSAFE.getByte(this.baseObj, base + p) == TarsStructBase.STRUCT_END) {
+            if (p < this.limit && a[this.arrOffset + p] == TarsStructBase.STRUCT_END) {
                 this.pos = p + 1;
                 return;
             }
-        } else if (bs.isReadable()) {
-            int idx = bs.readerIndex();
-            if (bs.getByte(idx) == TarsStructBase.STRUCT_END) {
-                bs.readerIndex(idx + 1);
-                return;
+        } else {
+            long addr = this.memAddr;
+            if (addr != 0L) {
+                int p = this.pos;
+                if (p < this.limit && PlatformDependent.getByte(addr + p) == TarsStructBase.STRUCT_END) {
+                    this.pos = p + 1;
+                    return;
+                }
+            } else if (bs.isReadable()) {
+                int idx = bs.readerIndex();
+                if (bs.getByte(idx) == TarsStructBase.STRUCT_END) {
+                    bs.readerIndex(idx + 1);
+                    return;
+                }
             }
         }
         byte type;
@@ -1014,17 +1195,7 @@ public final class TarsInputStream {
                             }
                             break;
                             case TarsStructBase.STRUCT_BEGIN:
-                                try {
-                                    Class<?> newoneClass = Class.forName(TarsStructBase.class.getName());
-                                    Constructor<?> cons = newoneClass.getConstructor();
-                                    TarsStructBase struct = (TarsStructBase) cons.newInstance();
-                                    struct.readFrom(this);
-                                    skipToStructEnd();
-                                    lr.add(struct);
-                                } catch (Exception e) {
-                                    throw new TarsDecodeException("type mismatch." + e);
-                                }
-                                break;
+                                throw new TarsDecodeException("cannot decode untyped struct in readList without template.");
                             case TarsStructBase.ZERO_TAG:
                                 lr.add(Integer.valueOf(0));
                                 break;
@@ -1089,12 +1260,17 @@ public final class TarsInputStream {
                     if (size == 0) {
                         return Unpooled.EMPTY_BUFFER;
                     }
-                    if (this.baseAddr != 0L) {
+                    if (this.arr != null) {
                         int p = this.pos;
                         this.pos = p + size;
-                        if (this.bs == null && this.baseObj instanceof byte[]) {
-                            return Unpooled.wrappedBuffer((byte[]) this.baseObj, p, size);
+                        if (this.bs == null) {
+                            return Unpooled.wrappedBuffer(this.arr, this.arrOffset + p, size);
                         }
+                        return this.bs.slice(p, size);
+                    }
+                    if (this.memAddr != 0L) {
+                        int p = this.pos;
+                        this.pos = p + size;
                         return this.bs.slice(p, size);
                     }
                     return bs.readSlice(size);
@@ -1361,7 +1537,6 @@ public final class TarsInputStream {
         return ref;
     }
 
-    @SuppressWarnings("deprecation")
     public TarsStructBase read(TarsStructBase o, int tag, boolean isRequire) {
         TarsStructBase ref = null;
         byte type = skipToTagAndReadType(tag);
@@ -1369,11 +1544,7 @@ public final class TarsInputStream {
             if (type != TarsStructBase.STRUCT_BEGIN) throw new TarsDecodeException("type mismatch.");
             ref = o.newInit();
             if (ref == null) {
-                try {
-                    ref = o.getClass().newInstance();
-                } catch (Exception e) {
-                    throw new TarsDecodeException(e.getMessage());
-                }
+                throw new TarsDecodeException("TarsStructBase subclass must override newInit(): " + o.getClass().getName());
             }
             ref.readFrom(this);
             skipToStructEnd();
@@ -1432,7 +1603,7 @@ public final class TarsInputStream {
                 return readArray((Object[]) o, tag, isRequire);
             }
         } else {
-            return TarsInputStreamExt.read(o, tag, isRequire, this);
+            throw new TarsDecodeException("unsupported type (must extend TarsStructBase): " + o.getClass().getName());
         }
     }
 
@@ -1445,26 +1616,39 @@ public final class TarsInputStream {
 
 
     public ByteBuf getBs() {
-        if (this.baseAddr != 0L) {
-            if (this.bs == null && this.baseObj instanceof byte[]) {
-                this.bs = Unpooled.wrappedBuffer((byte[]) this.baseObj);
+        if (this.arr != null) {
+            if (this.bs == null) {
+                this.bs = Unpooled.wrappedBuffer(this.arr);
             }
+            this.bs.readerIndex(this.pos);
+            this.arr = null;
+            this.arrOffset = 0;
+        } else if (this.memAddr != 0L) {
             if (this.bs != null) {
                 this.bs.readerIndex(this.pos);
             }
-            this.baseAddr = 0L;
-            this.baseObj = null;
+            this.memAddr = 0L;
         }
         return this.bs;
     }
 
     public byte[] toByteArray() {
-        long base = this.baseAddr;
-        if (base != 0L) {
+        byte[] a = this.arr;
+        if (a != null) {
             int len = this.limit - this.pos;
             byte[] byteArrays = new byte[len];
             if (len > 0) {
-                UNSAFE.copyMemory(this.baseObj, base + this.pos, byteArrays, ARRAY_BYTE_BASE_OFFSET, len);
+                System.arraycopy(a, this.arrOffset + this.pos, byteArrays, 0, len);
+                this.pos = this.limit;
+            }
+            return byteArrays;
+        }
+        long addr = this.memAddr;
+        if (addr != 0L) {
+            int len = this.limit - this.pos;
+            byte[] byteArrays = new byte[len];
+            if (len > 0) {
+                PlatformDependent.copyMemory(addr + this.pos, byteArrays, 0, len);
                 this.pos = this.limit;
             }
             return byteArrays;

@@ -39,6 +39,7 @@ public class TarsServantResponse extends ServantResponse implements java.io.Seri
 
     private Object result;
     private byte[] data;
+    private transient TarsBodyWriter bodyWriter;
 
     private Charset charsetName;
     private TarsInputStream inputStream;
@@ -148,6 +149,14 @@ public class TarsServantResponse extends ServantResponse implements java.io.Seri
 
     public void setData(byte[] data) {
         this.data = data;
+    }
+
+    public TarsBodyWriter getBodyWriter() {
+        return bodyWriter;
+    }
+
+    public void setBodyWriter(TarsBodyWriter bodyWriter) {
+        this.bodyWriter = bodyWriter;
     }
 
     public TarsInputStream getInputStream() {

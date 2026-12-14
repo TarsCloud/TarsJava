@@ -114,7 +114,7 @@ public class InteropJavaClient {
         cfg.setConnectTimeout(5000);
         cfg.setSyncTimeout(10000);
         cfg.setAsyncTimeout(10000);
-        InteropServicePrx prx = comm.stringToProxy(InteropServicePrx.class, cfg);
+        InteropServicePrx prx = comm.stringToProxy(InteropServicePrx.PROXY, cfg);
 
         try {
             // 1. tars_ping
@@ -230,6 +230,7 @@ public class InteropJavaClient {
             }
         } finally {
             ((ServantProxy) prx).destroy();
+            comm.shutdown();
         }
     }
 

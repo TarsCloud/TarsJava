@@ -1,0 +1,2 @@
+com.qq.tars.spring.TarsAutoConfiguration
+com.qq.tars.spring.web.TarsHttpWebServerAutoConfiguration

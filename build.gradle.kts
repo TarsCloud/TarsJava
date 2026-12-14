@@ -6,7 +6,7 @@ plugins {
     signing
 }
 
-val tarsVersion = "2.0.0"
+val tarsVersion = libs.versions.tars.get()
 
 allprojects {
     group = "com.tencent.tars"
@@ -110,7 +110,7 @@ subprojects {
 }
 
 // Skip publishing for parent/aggregation/interop modules
-listOf("tars-parent", "tars-spring-parent", "tars-tools", "tars-examples", "interop").forEach { moduleName ->
+listOf("tars-parent", "tars-spring-parent", "tars-examples", "interop").forEach { moduleName ->
     project.subprojects.find { it.name == moduleName }?.afterEvaluate {
         tasks.withType<PublishToMavenRepository> {
             enabled = false

@@ -13,23 +13,47 @@
  * CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-
 package com.qq.tars.spring;
 
+import com.qq.tars.client.Communicator;
+import com.qq.tars.client.CommunicatorFactory;
+import com.qq.tars.register.RegisterHandler;
+import com.qq.tars.register.RegisterManager;
+import com.qq.tars.server.config.ConfigurationManager;
 import com.qq.tars.spring.bean.TarsClientBeanPostProcessor;
 import com.qq.tars.spring.config.TarsClientProperties;
 import com.qq.tars.spring.config.TarsServerProperties;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 
-@Configuration
+/**
+ * Spring Boot 4.2 / Spring Cloud 5.1 auto-configuration for Tars Cloud client and server properties.
+ */
+@AutoConfiguration(before = TarsAutoConfiguration.class)
 @EnableConfigurationProperties({ TarsServerProperties.class, TarsClientProperties.class })
 public class TarsConfiguration {
 
-    @Bean
-    public TarsClientBeanPostProcessor tarsClientBeanPostProcessor() {
-        return new TarsClientBeanPostProcessor();
+    @Bean(destroyMethod = "")
+    @ConditionalOnMissingBean
+    public Communicator tarsCloudCommunicator(
+            TarsClientProperties clientProperties,
+            ObjectProvider<RegisterHandler> registerHandlerProvider) {
+        RegisterHandler handler = registerHandlerProvider.getIfAvailable();
+        if (handler != null) {
+            RegisterManager.getInstance().setHandler(handler);
+        }
+        ConfigurationManager.getInstance().setCommunicatorConfig(clientProperties);
+        Communicator communicator = CommunicatorFactory.getInstance().getCommunicator(clientProperties);
+        CommunicatorFactory.getInstance().setCommunicator(communicator);
+        return communicator;
     }
 
+    @Bean
+    @ConditionalOnMissingBean
+    public static TarsClientBeanPostProcessor tarsClientBeanPostProcessor() {
+        return new TarsClientBeanPostProcessor();
+    }
 }

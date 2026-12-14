@@ -118,7 +118,7 @@ public class ConfigHelper {
 
     private String getRemoteFile(String fileName, boolean appConfigOnly) {
         Holder<String> config = new Holder<String>();
-        ConfigPrx configPrx = comm.stringToProxy(ConfigPrx.class, ConfigurationManager.getInstance().getServerConfig().getConfig());
+        ConfigPrx configPrx = comm.stringToProxy(ConfigPrx.PROXY, ConfigurationManager.getInstance().getServerConfig().getConfig());
         ConfigInfo configInfo = new ConfigInfo(app, appConfigOnly ? "" : serverName, fileName, appConfigOnly, ConfigurationManager.getInstance().getServerConfig().getLocalIP(), ConfigurationManager.getInstance().getServerConfig().getCommunicatorConfig().getSetDivision());
         int ret = configPrx.loadConfigByInfo(configInfo, config);
         String stream = config.value;

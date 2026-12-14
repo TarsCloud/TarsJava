@@ -15,19 +15,26 @@
  */
 package com.qq.tars.springcloud.test.client;
 
-import org.springframework.stereotype.Component;
-
+import com.qq.tars.client.Communicator;
 import com.qq.tars.spring.annotation.TarsClient;
+import org.springframework.stereotype.Component;
 
 @Component
 public class Client {
-	
+
     @TarsClient(name = "TestApp.HelloJavaServer.HelloObj")
-    private HelloPrx proxy;
+    HelloPrx proxy;
 
     public void test() {
         String ret = proxy.hello(10, "test");
         System.out.println(ret);
     }
 
+    /**
+     * Example showing direct zero-reflection static proxy creation using {@link HelloPrx#PROXY}.
+     */
+    public String testDirect(Communicator communicator, String objName) {
+        HelloPrx direct = communicator.stringToProxy(HelloPrx.PROXY, objName);
+        return direct.hello(10, "test");
+    }
 }
