@@ -1,3 +1,5 @@
+> TarsJava 2.0 请参阅 [Gradle 与 tarsc 接入说明](tarsc.md)。下文 Maven 命令适用于使用旧插件的项目。
+
 # Tars服务开发教程
 
 本教程为Java开发者提供了Tars的Spring、Spring Boot以及Spring Cloud的基本开发指南，主要包括以下几个方面：

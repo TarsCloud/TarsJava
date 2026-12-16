@@ -1,3 +1,5 @@
+> For TarsJava 2.0 see [Gradle and tarsc](tarsc.md). Maven commands below apply to projects using the legacy plugin.
+
 # Tars File Reference
 
 Tars protocol is a protocol based on IDL. Similar to Protocol Buffer, it is language-independent and is a C ++-like identifier language which is used to generate specific service interface files. At the same time, as a binary protocol, compared with common text protocols such as JSON, it has higher encoding and decoding efficiency and smaller network packet space.

@@ -1,3 +1,5 @@
+> TarsJava 2.0 请参阅 [Gradle 与 tarsc 接入说明](tarsc.md)。下文 Maven 命令适用于使用旧插件的项目。
+
 # 目录 #
 > * [环境搭建] (#main-chapter-1)
 > * [服务开发] (#main-chapter-2)

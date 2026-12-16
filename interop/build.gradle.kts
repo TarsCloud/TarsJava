@@ -1,3 +1,4 @@
+import com.qq.tars.gradle.TarscLocator
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent
 
@@ -42,7 +43,12 @@ graalvmNative {
     }
 }
 
+val compilerRoot = rootProject.projectDir
+val external = providers.provider { TarscLocator.select(compilerRoot) }
+
 tasks.named<Test>("test") {
+    inputs.file(external)
+    doFirst { environment("TARSC_EXECUTABLE", external.get().absolutePath) }
     testLogging {
         events = setOf(TestLogEvent.PASSED, TestLogEvent.FAILED, TestLogEvent.SKIPPED)
         exceptionFormat = TestExceptionFormat.FULL
@@ -50,4 +56,15 @@ tasks.named<Test>("test") {
     }
     systemProperty("tars.repo.root", rootProject.projectDir.absolutePath)
     systemProperty("tars.interop.dir", projectDir.absolutePath)
+}
+
+// Opt-in smoke test. Gradle 8.14.9 already ships the Kotlin compiler used here.
+tasks.register<Exec>("checkKotlinRpc") {
+    group = "verification"
+    description = "Generate Kotlin bindings and exercise the Java runtime on loopback"
+    dependsOn(":examples:tars-native-server:installDist")
+    doFirst { environment("TARSC_EXECUTABLE", external.get().absolutePath) }
+    environment("KOTLIN_HOME", requireNotNull(gradle.gradleHomeDir).absolutePath)
+    environment("JAVA_BIN", File(System.getProperty("java.home"), "bin/java").absolutePath)
+    commandLine("bash", "kotlin/run.sh")
 }
