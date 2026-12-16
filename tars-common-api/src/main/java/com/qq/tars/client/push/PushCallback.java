@@ -15,11 +15,28 @@
  */
 package com.qq.tars.client.push;
 
+import com.qq.tars.protocol.tars.TarsInputStream;
+import com.qq.tars.protocol.tars.TarsStructBase;
+
 /**
  * Callback invoked when a server-pushed message ({@code iRequestId == 0}) arrives on a Tars connection.
  */
 @FunctionalInterface
 public interface PushCallback {
+    // Keep these interfaces usable below Android API 24 without java.util.function.
+    interface Factory<T> { T create(); }
+    interface Listener<T> { void onMessage(T message); }
+
+    /** Decode each notification into a fresh IDL struct before invoking the listener. */
+    static <T extends TarsStructBase> PushCallback typed(Factory<T> factory, Listener<T> listener) {
+        if (factory == null || listener == null) throw new NullPointerException("Push subscriber");
+        return bytes -> {
+            T message = factory.create();
+            message.readFrom(new TarsInputStream(bytes));
+            listener.onMessage(message);
+        };
+    }
+
 
     /**
      * Handle raw bytes pushed from the server.

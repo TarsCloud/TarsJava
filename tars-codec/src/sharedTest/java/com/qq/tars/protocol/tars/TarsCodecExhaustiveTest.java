@@ -16,8 +16,6 @@
 package com.qq.tars.protocol.tars;
 
 import com.qq.tars.protocol.tars.exc.TarsDecodeException;
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -262,18 +260,5 @@ public class TarsCodecExhaustiveTest {
         TarsInputStream in2 = new TarsInputStream(bytes);
         assertEquals(99, in2.read(99, 3, false));
         assertTrue(in2.read(false, 5, true));
-
-        // Direct ByteBuf slice parity via fromSlice
-        ByteBuf direct = Unpooled.directBuffer(bytes.length);
-        try {
-            direct.writeBytes(bytes);
-            TarsInputStream sliceIn = TarsInputStream.fromSlice(direct.slice());
-            assertEquals("hello", sliceIn.readString(0, true));
-            assertEquals((byte) 1, sliceIn.read((byte) 0, 1, true));
-            assertEquals(1.2f, sliceIn.read(0.0f, 2, true), 1e-6f);
-            assertTrue(sliceIn.read(false, 5, true));
-        } finally {
-            direct.release();
-        }
     }
 }

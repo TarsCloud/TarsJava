@@ -33,7 +33,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Unit tests for TUP (WUP) v2 and v3 serialization/deserialization via {@link UniAttribute}.
+ * Unit tests for TUP v2 and v3 serialization/deserialization via {@link UniAttribute}.
  */
 public class UniAttributeTest {
 

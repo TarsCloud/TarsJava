@@ -27,6 +27,7 @@ import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.protocol.Codec;
 import com.qq.tars.rpc.protocol.ServantResponse;
 import com.qq.tars.rpc.protocol.tars.TarsBodyReader;
+import com.qq.tars.rpc.protocol.tars.TarsPacketHeader;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import io.netty.buffer.ByteBuf;
@@ -220,11 +221,7 @@ public class TarsDecoder extends ByteToMessageDecoder implements Codec {
         TarsInputStream is = TarsInputStream.fromSlice(frameSlice);
         is.setServerEncoding(charsetName);
         try {
-            response.setVersion(is.read((short) 0, 1, true));
-            response.setPacketType(is.read((byte) 0, 2, true));
-            response.setRequestId(is.read(0, 3, true));
-            response.setMessageType(is.read(0, 4, true));
-            response.setRet(is.read(0, 5, true));
+            TarsPacketHeader.readResponse(is, response);
             response.setInputStream(is);
             if (rawMode || response.getRequestId() == 0) {
                 decodeRawResponseBody(response);

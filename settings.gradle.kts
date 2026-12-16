@@ -17,6 +17,8 @@ rootProject.name = "tars-parent"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 // Core modules
+include("tars-codec")
+include("tars-android")
 include("tars-common-api")
 include("tars-netty")
 include("core")

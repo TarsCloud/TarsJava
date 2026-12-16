@@ -24,7 +24,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
-public final class TarsDisplayer {
+public class TarsDisplayer {
 
     private StringBuilder sb;
     private int _level = 0;
