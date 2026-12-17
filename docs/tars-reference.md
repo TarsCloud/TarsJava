@@ -2,11 +2,7 @@
 
 # Tars接口文件
 
-Tars协议是一种基于 IDL 实现的协议，与 Protocol Buffer 类似，它与语言无关，是一种类 C++ 标识符的语言，用于生成具体的服务接口文件。同时，作为一种二进制协议，相较于常见的 JSON 等文本协议，它的编解码效率更高、网络包占用空间更小。
-
-Tars文件使用.tars作为扩展名，对于.tars文件中的每个服务，生成代码时都会对应产生一个Java接口，若为服务端接口代码生成时会加上Servant后缀，若为客户端接口则会加上Prx后缀。Tars语言的语法规则请参考[Tars协议](https://github.com/TarsCloud/TarsDocs/blob/master/base/tars-protocol.md)
-
-
+用 `.tars` 文件定义数据结构和服务接口，语法见[编写 IDL](https://github.com/TarsCloud/TarsDocs/blob/master/dev/tarsc/idl.md)。生成的 Java 服务端接口通常以 `Servant` 结尾，客户端代理接口以 `Prx` 结尾。字段编码和 RPC 报文布局见 [Tars 二进制协议](https://github.com/TarsCloud/TarsDocs/blob/master/base/tars-protocol.md)。
 
 ## Tars插件
 
