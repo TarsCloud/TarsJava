@@ -14,7 +14,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,7 +40,7 @@ jobs:
           while read -r sha ref; do
             if grep -Fqx "$sha"$'\t'"$ref" "$tmp/before"; then continue; fi
             echo "Sync $ref"
-            timeout 12m git push --progress gitee "$ref:$ref"
+            timeout 40m git push --progress gitee "$ref:$ref"
           done < "$tmp/expected"
           git ls-remote --refs gitee > "$tmp/after"
           while IFS= read -r entry; do
