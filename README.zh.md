@@ -8,14 +8,14 @@
 |---|---|
 | 官网 | [tarscloud.org](https://tarscloud.org) |
 | English README | [README.md](./README.md) |
-| IDL 编译器（`tarsc`） | [tools/protoc](./tools/protoc) |
+| IDL 编译器（`tarsc`） | [tarsc.lock](./tarsc.lock) |
 | 4×4 跨语言互通测试 | [interop](./interop) |
 
 ---
 
 ## 核心特性
 
-- **编译期零反射静态代码生成（`tarsc`）**：内置 Go 版 IDL 编译器（`tools/protoc`，已在 `tools/tarsc-bin/` 预置 5 平台可执行文件），直接从 `.tars` 生成：
+- **编译期零反射静态代码生成**。Gradle 调用锁定的本机 tarsc 直接从 `.tars` 生成以下代码。
   - 继承 `TarsStructBase` 的结构体（静态直调 `writeTo` / `readFrom` / `newInit()`）；
   - 服务端静态分发器 `XxxServantDispatcher`（`switch (funcName)` 零拷贝解码、静态直调业务实现）并通过 `XxxServant._tarsDispatcher()` 自动绑定；
   - 客户端静态代理 `XxxPrxProxy`（通过 `XxxPrx.PROXY` 创建），支持同步、`async_*`（强类型直调回调）、`promise_*`（`CompletableFuture`）——**彻底去除 `Proxy.newProxyInstance`、`MethodHandles.unreflect`、`AnalystManager` 与 `BeanAccessor`/`Unsafe`**。
@@ -30,9 +30,10 @@
 
 ## 环境要求
 
+[通过 Gradle 接入统一 tarsc 并验证 Kotlin](docs/tarsc.md)
+
 - **JDK 21+**（如需编译 GraalVM Native Image，请使用 **Oracle GraalVM JDK 21+** 或 **GraalVM JDK 25+**）
 - **Gradle Wrapper**（仓库自带 `./gradlew`，版本 `8.14.9`）
-- *（可选）* **Go 1.22+** — 仅在需要修改 `tools/protoc` 源码重编编译器时使用（`tools/tarsc-bin/` 已内置 `darwin-arm64`、`darwin-amd64`、`linux-amd64`、`linux-arm64`、`windows-amd64` 预编译二进制）
 
 ---
 
@@ -40,6 +41,8 @@
 
 | 模块 / 目录 | 功能说明 |
 |---|---|
+| [`tars-codec`](tars-codec/README.md) | Java 8 字节码，Java、Kotlin、Android 共用的零第三方依赖编解码包。完整 RPC 工程保持原依赖，避免与 tars-common-api 重复引入 |
+| [`tars-android`](tars-android/README.md) | Android 轻量 TCP RPC 客户端，支持单连接多请求并发复用。仅依赖 tars-codec，使用 tars2android --client 生成代理 |
 | `tars-common-api` | Tars 二进制协议编解码（`TarsInputStream` / `TarsOutputStream` / `TarsStructBase`）、静态 RPC 契约（`TarsServantDispatcher`、`TarsProxyInvoker`、`TarsProxyDescriptor`、`AbstractTarsProxy`）、Push Callback 接口、统一 `Transport` 与 `DnsResolver` 抽象 |
 | `tars-netty` | Netty 4.2 零拷贝传输层、`TarsEncoder`/`TarsDecoder`、`NettyDnsResolver`、传输层选择器与内置 GraalVM 运行时初始化配置 |
 | `core`（`:tars-core`） | 客户端（`Communicator`、`ObjectProxy`、`TarsInvoker`、负载均衡）、服务端（`TarsNativeServer`、`Server`、`TarsServantProcessor`、`PushServer`），以及用新 `tarsc` 重生成的 9 套零反射系统协议（`AdminF`、`QueryF`、`ConfigF`、`LogF`、`NodeF`、`NotifyF`、`PropertyF`、`StatF`） |
@@ -50,7 +53,7 @@
 | `spring/tars-spring-cloud-starter` | Spring Cloud 5.1 集成（Eureka 注册与服务发现） |
 | `spring/tars-http-extension` | Spring WebMVC HTTP 拦截器与 Tars 监控上报 |
 | `buildSrc` | Gradle 约定插件：`id("tars-idl")` 与 `id("tars-native")` |
-| `tools/protoc` & `tools/tarsc-bin` | Go 语言版 Tars IDL 编译器（`tarsc`）源码及 5 平台预编译二进制 |
+| `tarsc.lock` | 编译器版本和各平台校验值 |
 | `examples/` | 原生纯 Java 示例（`tars-native-server`、`tars-native-client`）、Spring Boot 4.2 原生示例（`tars-native-spring-server`）、quickstart、压测及 Spring Boot/Cloud 示例 |
 | `interop/` | 4×4 跨语言互通测试套件（Java JVM/Native、C++、Go、Rust） |
 
@@ -355,3 +358,12 @@ TARS_JAVA_CLIENT_BIN=$PWD/interop/build/native/nativeClientCompile/interop-java-
 ## 开源协议
 
 TarsJava 基于 [BSD 3-Clause License](./LICENSE.TXT) 协议开源。
+
+
+### 安装 IDL 编译器
+
+首次生成代码前执行 `sh scripts/install-tarsc.sh`，Windows PowerShell 执行 `.\scripts\install-tarsc.ps1`。脚本按 `tarsc.lock` 校验并安装当前主机的编译器。各项目共享 `~/.tars/versions` 或 `TARSC_CACHE_DIR`。离线时追加 `--assets 目录`（PowerShell 用 `-Assets 目录`），提供同批 ZIP。
+
+## TARS v1 Push Callback
+
+Java、Kotlin 和 Android 共用 `PushCallback.typed`。以生成的 PushNotice 为例，Java 可以注册 `PushCallback.typed(PushNotice::new, this::onNotice)`，Kotlin 可以注册 `PushCallback.typed({ PushNotice() }, { onNotice(it) })`。服务端通过 PushHelper 发送 notice.toByteArray()。Android 的连接与回调生命周期见 [tars-android](tars-android/README.md)。

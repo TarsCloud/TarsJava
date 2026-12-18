@@ -24,24 +24,23 @@ tarsIdlExtension.packagePrefix.convention("")
 tarsIdlExtension.mode.convention("all")
 tarsIdlExtension.outputDir.convention(layout.buildDirectory.dir("generated-src/tars/java"))
 
-val tarscCandidate = TarscLocator.resolveCandidateBinary(rootProject.projectDir)
-
+val compilerRoot = rootProject.projectDir
+val compilerInputs = tarsIdlExtension.idlDir.asFileTree.matching { include("**/*.tars") }
+val externalTarsc = providers.provider {
+    if (compilerInputs.isEmpty) null else TarscLocator.select(compilerRoot)
+}
 val generateTarsJava = tasks.register<GenerateTarsJavaTask>("generateTarsJava") {
     group = "build"
     description = "Compile Tars IDL (.tars) files into zero-reflection Java sources using tarsc"
 
-    tarsFiles.from(
-        tarsIdlExtension.idlDir.asFileTree.matching {
-            include("**/*.tars")
-        }
-    )
+    tarsFiles.from(compilerInputs)
+    inputs.file(compilerRoot.resolve("tarsc.lock"))
     includeDirs.from(tarsIdlExtension.includeDirs)
     packagePrefix.set(tarsIdlExtension.packagePrefix)
     mode.set(tarsIdlExtension.mode)
     outputDir.set(tarsIdlExtension.outputDir)
-    tarscCandidatePath.set(tarscCandidate.absolutePath)
-    tarscBinary.fileProvider(providers.provider { tarscCandidate.takeIf { it.isFile } })
-    protocDir.set(rootProject.layout.projectDirectory.dir("tools/protoc"))
+    generatedFiles.set(layout.buildDirectory.file("tars-idl/generated-files.txt"))
+    tarscBinary.set(layout.file(externalTarsc))
 }
 
 sourceSets.named("main") {

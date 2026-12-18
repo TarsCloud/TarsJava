@@ -120,3 +120,11 @@ listOf("tars-parent", "tars-spring-parent", "tars-examples", "interop").forEach 
         }
     }
 }
+
+val tarsCompilerRoot = projectDir
+tasks.register("checkTarsc") {
+    group = "verification"
+    doLast {
+        logger.lifecycle("Host tarsc: " + com.qq.tars.gradle.TarscLocator.select(tarsCompilerRoot))
+    }
+}

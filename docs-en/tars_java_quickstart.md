@@ -1,3 +1,5 @@
+> For TarsJava 2.0 see [Gradle and tarsc](tarsc.md). Maven commands below apply to projects using the legacy plugin.
+
 # Contents #
 > * [Environment construction](#main-chapter-1)
 > * [Service development](#main-chapter-2)

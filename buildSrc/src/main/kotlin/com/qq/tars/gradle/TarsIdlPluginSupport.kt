@@ -10,9 +10,9 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
-import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
@@ -46,25 +46,22 @@ abstract class TarsIdlExtension {
 }
 
 object TarscLocator {
-    fun platformSubdir(): Pair<String, String> {
-        val osName = System.getProperty("os.name").lowercase()
-        val archName = System.getProperty("os.arch").lowercase()
-        val osPart = when {
-            osName.contains("mac") || osName.contains("darwin") -> "darwin"
-            osName.contains("win") -> "windows"
-            else -> "linux"
+    fun select(root: File): File {
+        val scripts = root.resolve("scripts")
+        val command = if (File.separatorChar == '\\') {
+            listOf("powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                scripts.resolve("install-tarsc.ps1").path, "-Resolve")
+        } else {
+            listOf("sh", scripts.resolve("install-tarsc.sh").path, "--resolve")
         }
-        val archPart = when (archName) {
-            "aarch64", "arm64" -> "arm64"
-            else -> "amd64"
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val result = process.inputStream.bufferedReader().use { it.readText().trimEnd() }
+        if (process.waitFor() != 0) throw GradleException(result)
+        val tool = File(result)
+        if (!tool.isAbsolute || !tool.isFile || !tool.canExecute()) {
+            throw GradleException("Invalid tarsc path: $result")
         }
-        val binName = if (osPart == "windows") "tarsc.exe" else "tarsc"
-        return "$osPart-$archPart" to binName
-    }
-
-    fun resolveCandidateBinary(rootDir: File): File {
-        val (platformDir, binName) = platformSubdir()
-        return File(rootDir, "tools/tarsc-bin/$platformDir/$binName")
+        return tool
     }
 }
 
@@ -86,19 +83,16 @@ abstract class GenerateTarsJavaTask : DefaultTask() {
     @get:Input
     abstract val mode: Property<String>
 
-    @get:InputFile
     @get:Optional
+    @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val tarscBinary: RegularFileProperty
 
-    @get:Internal
-    abstract val tarscCandidatePath: Property<String>
-
-    @get:Internal
-    abstract val protocDir: DirectoryProperty
-
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
+
+    @get:OutputFile
+    abstract val generatedFiles: RegularFileProperty
 
     @get:Inject
     protected abstract val execOperations: ExecOperations
@@ -106,15 +100,41 @@ abstract class GenerateTarsJavaTask : DefaultTask() {
     @get:Inject
     protected abstract val fileSystemOperations: FileSystemOperations
 
+    // Only prune paths recorded by the previous successful run for this directory.
+    private fun publish(stage: File) {
+        val root = outputDir.get().asFile.canonicalFile
+        val index = generatedFiles.get().asFile
+        val current = stage.walkTopDown().filter { it.isFile }
+            .map { it.relativeTo(stage).invariantSeparatorsPath }.toSortedSet()
+        val previous = if (index.isFile) index.readLines() else emptyList()
+        root.mkdirs()
+        fileSystemOperations.copy {
+            from(stage)
+            into(root)
+        }
+        if (previous.firstOrNull() == root.path) {
+            for (name in previous.drop(1) - current) {
+                val stale = root.resolve(name)
+                if (stale.isFile && stale.canonicalFile.startsWith(root) && !stale.delete()) {
+                    throw GradleException("Could not remove obsolete generated source: $stale")
+                }
+            }
+        }
+        index.parentFile.mkdirs()
+        index.writeText((listOf(root.path) + current).joinToString("\n"))
+    }
+
     @TaskAction
     fun generate() {
-        val outDir = outputDir.get().asFile
+        val stage = temporaryDir.resolve("generated")
+        fileSystemOperations.delete { delete(stage) }
+        stage.mkdirs()
         val inputFiles = tarsFiles.files
             .filter { it.isFile && it.extension.equals("tars", ignoreCase = true) }
             .sortedBy { it.absolutePath }
 
         if (inputFiles.isEmpty()) {
-            outDir.mkdirs()
+            publish(stage)
             logger.info("No .tars IDL files found for {}; skipping tarsc code generation.", path)
             return
         }
@@ -125,13 +145,6 @@ abstract class GenerateTarsJavaTask : DefaultTask() {
                 "Invalid tarsIdl.mode '$effectiveMode'. Expected one of: all, servant, client."
             )
         }
-
-        if (outDir.exists()) {
-            fileSystemOperations.delete {
-                delete(outDir)
-            }
-        }
-        outDir.mkdirs()
 
         val commonArgs = mutableListOf<String>()
         commonArgs.add("--no-color")
@@ -150,37 +163,14 @@ abstract class GenerateTarsJavaTask : DefaultTask() {
             }
 
         commonArgs.add("-o")
-        commonArgs.add("java:${outDir.absolutePath}")
+        commonArgs.add("java:${stage.absolutePath}")
         inputFiles.forEach { commonArgs.add(it.absolutePath) }
 
-        val resolvedBin = tarscBinary.orNull?.asFile?.takeIf { it.isFile }
-            ?: tarscCandidatePath.orNull?.let { File(it) }?.takeIf { it.isFile }
-
-        if (resolvedBin != null) {
-            if (!resolvedBin.canExecute()) {
-                resolvedBin.setExecutable(true)
-            }
-            logger.lifecycle("Generating Tars Java sources ({} IDL file(s)) via {}", inputFiles.size, resolvedBin)
-            execOperations.exec {
-                commandLine(listOf(resolvedBin.absolutePath) + commonArgs)
-            }
-        } else {
-            val goProtocDir = protocDir.get().asFile
-            if (!goProtocDir.isDirectory) {
-                throw GradleException(
-                    "Could not find tarsc binary at '${tarscCandidatePath.orNull}' " +
-                        "and fallback Go compiler directory '${goProtocDir.absolutePath}' does not exist."
-                )
-            }
-            logger.lifecycle(
-                "Prebuilt tarsc binary not found at '{}'; falling back to `go run ./cmd/tarsc` in {}",
-                tarscCandidatePath.orNull,
-                goProtocDir
-            )
-            execOperations.exec {
-                workingDir = goProtocDir
-                commandLine(listOf("go", "run", "./cmd/tarsc") + commonArgs)
-            }
+        val resolvedBin = tarscBinary.get().asFile
+        logger.lifecycle("Generating Tars Java sources ({} IDL file(s)) via {}", inputFiles.size, resolvedBin)
+        execOperations.exec {
+            commandLine(listOf(resolvedBin.absolutePath) + commonArgs)
         }
+        publish(stage)
     }
 }

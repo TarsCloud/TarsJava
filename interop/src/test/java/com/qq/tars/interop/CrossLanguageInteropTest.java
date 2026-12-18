@@ -188,18 +188,21 @@ public class CrossLanguageInteropTest {
         return cwd;
     }
 
-    private static Path resolveTarscBinary(Path repoRoot) {
-        String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
-        String arch = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
-        String osPart = os.contains("mac") || os.contains("darwin") ? "darwin" : (os.contains("win") ? "windows" : "linux");
-        String archPart = (arch.equals("aarch64") || arch.equals("arm64")) ? "arm64" : "amd64";
-        String binName = osPart.equals("windows") ? "tarsc.exe" : "tarsc";
-        Path candidate = repoRoot.resolve("tools/tarsc-bin/" + osPart + "-" + archPart + "/" + binName);
-        if (Files.isRegularFile(candidate)) {
-            candidate.toFile().setExecutable(true);
-            return candidate;
+    private static Path externalCompiler() throws IOException {
+        Path selected = null;
+        for (String key : List.of("TARSC_EXECUTABLE", "TARSC_BIN")) {
+            String value = System.getenv(key);
+            if (value == null || value.isEmpty()) continue;
+            Path path = Path.of(value);
+            if (!path.isAbsolute() || !Files.isRegularFile(path) || !Files.isExecutable(path)) {
+                throw new IOException("Expected an absolute executable tarsc path: " + path);
+            }
+            if (selected != null && !Files.isSameFile(selected, path)) {
+                throw new IOException("TARSC_EXECUTABLE and TARSC_BIN conflict");
+            }
+            selected = path;
         }
-        return null;
+        return selected;
     }
 
     private static Path findExistingDir(List<Path> candidates, String sentinelRelPath) {
@@ -329,7 +332,7 @@ public class CrossLanguageInteropTest {
     private static Path[] resolveOrBuildRustBinaries(Path tarsRustDir) throws Exception {
         Path serverBin = tarsRustDir.resolve("target/debug/interop-rust-server");
         Path clientBin = tarsRustDir.resolve("target/debug/interop-rust-client");
-        boolean forceRebuild = "1".equals(System.getenv("TARS_REBUILD_RUST"));
+        boolean forceRebuild = externalCompiler() != null || "1".equals(System.getenv("TARS_REBUILD_RUST"));
         if (forceRebuild || !Files.isExecutable(serverBin) || !Files.isExecutable(clientBin)) {
             System.out.println("[interop] building Rust interop binaries via cargo ...");
             runChecked(Arrays.asList("cargo", "build", "-p", "tars-interop"), tarsRustDir, "cargo build -p tars-interop", 300);
@@ -383,23 +386,18 @@ public class CrossLanguageInteropTest {
         Files.createDirectories(binDir);
         Files.createDirectories(runtimeDir);
 
-        // 1. Generate Go and C++ bindings from idl/interop.tars via TarsJava's bundled tarsc
-        Path tarscBin = resolveTarscBinary(repoRoot);
+        // 1. Generate Go and C++ bindings from idl/interop.tars via the selected tarsc
+        Path tarscBin = externalCompiler();
+        if (tarscBin == null) throw new IOException("Run :interop:test or set TARSC_EXECUTABLE");
         List<String> tarscCmd = new ArrayList<>();
-        Path tarscWorkDir = null;
-        if (tarscBin != null) {
-            tarscCmd.add(tarscBin.toString());
-        } else {
-            tarscWorkDir = repoRoot.resolve("tools/protoc");
-            tarscCmd.addAll(Arrays.asList("go", "run", "./cmd/tarsc"));
-        }
+        tarscCmd.add(tarscBin.toString());
         tarscCmd.addAll(Arrays.asList(
                 "-o", "go:" + genGoDir,
                 "-o", "cpp:" + genCppDir,
                 idlPath.toString()
         ));
         System.out.println("[interop] generating Go & C++ bindings via tarsc ...");
-        runChecked(tarscCmd, tarscWorkDir, "tarsc codegen (go + cpp)", 60);
+        runChecked(tarscCmd, repoRoot, "tarsc codegen (go + cpp)", 60);
         assertTrue("tarsc did not generate interopapp/interop.go", Files.isRegularFile(genGoDir.resolve("interopapp/interop.go")));
         assertTrue("tarsc did not generate interop.h", Files.isRegularFile(genCppDir.resolve("interop.h")));
 

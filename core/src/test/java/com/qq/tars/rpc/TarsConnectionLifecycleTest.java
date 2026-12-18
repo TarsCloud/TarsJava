@@ -81,9 +81,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 /**
- * Connection lifecycle, fail-fast, dynamic endpoint update, push lifecycle, and live WUP/TUP RPC tests
+ * Connection lifecycle, fail-fast, dynamic endpoint update, push lifecycle, and live TUP RPC tests
  * ported from TarsCpp {@code unit-test/rpc/} ({@code test_close.cpp}, {@code test_prx_update.cpp},
- * {@code test_push.cpp}, {@code test_wup_trans.cpp}) and TarsGo {@code tars/protocol/push/}.
+ * {@code test_push.cpp}, {@code test_tup_trans.cpp}) and TarsGo {@code tars/protocol/push/}.
  */
 public class TarsConnectionLifecycleTest {
 
@@ -748,28 +748,28 @@ public class TarsConnectionLifecycleTest {
     }
 
     /**
-     * Ported from TarsCpp {@code test_wup_trans.cpp}: live WUP/TUP v2 and v3 RPC calls over TCP/Netty.
+     * Ported from TarsCpp {@code test_tup_trans.cpp}: live TUP v2 and v3 RPC calls over TCP/Netty.
      */
     @Test
-    public void testWupVersion2AndVersion3LiveRpcOverNetty() throws Exception {
-        ServerFixture fixture = startServantServer("WUP");
+    public void testTupVersion2AndVersion3LiveRpcOverNetty() throws Exception {
+        ServerFixture fixture = startServantServer("TUP");
 
-        verifyWupLiveCall(fixture.port, TarsHelper.VERSION2, "alice");
-        verifyWupLiveCall(fixture.port, TarsHelper.VERSION3, "bob-中文");
+        verifyTupLiveCall(fixture.port, TarsHelper.VERSION2, "alice");
+        verifyTupLiveCall(fixture.port, TarsHelper.VERSION3, "bob-中文");
     }
 
-    private void verifyWupLiveCall(int port, short wupVersion, String name) throws Exception {
+    private void verifyTupLiveCall(int port, short tupVersion, String name) throws Exception {
         UniAttribute reqAttr = new UniAttribute();
         reqAttr.setEncodeName(StandardCharsets.UTF_8);
-        if (wupVersion == TarsHelper.VERSION3) {
+        if (tupVersion == TarsHelper.VERSION3) {
             reqAttr.useVersion3();
         } else {
             reqAttr.setNewDataNull();
         }
         reqAttr.put("name", name);
 
-        TarsServantRequest req = new TarsServantRequest(100 + wupVersion);
-        req.setVersion(wupVersion);
+        TarsServantRequest req = new TarsServantRequest(100 + tupVersion);
+        req.setVersion(tupVersion);
         req.setPacketType(TarsHelper.NORMAL);
         req.setMessageType(0);
         req.setServantName(OBJ_NAME);
@@ -802,7 +802,7 @@ public class TarsConnectionLifecycleTest {
             byte[] payload = new byte[totalLen - 4];
             in.readFully(payload);
 
-            // Server encodes WUP v2/v3 responses in RequestPacket/UniPacket envelope layout
+            // Server encodes TUP v2/v3 responses in RequestPacket/UniPacket envelope layout
             TarsInputStream tis = new TarsInputStream(payload);
             tis.setServerEncoding(StandardCharsets.UTF_8);
             short rspVer = tis.read((short) 0, 1, true);
@@ -813,16 +813,16 @@ public class TarsConnectionLifecycleTest {
             String rspFunc = tis.readString(6, true);
             byte[] rspBody = tis.read((byte[]) null, 7, true);
 
-            assertEquals(wupVersion, rspVer);
+            assertEquals(tupVersion, rspVer);
             assertEquals(TarsHelper.NORMAL, rspPktType);
             assertEquals(0, rspMsgType);
-            assertEquals(100 + wupVersion, rspReqId);
+            assertEquals(100 + tupVersion, rspReqId);
             assertEquals(OBJ_NAME, rspServant);
             assertEquals("greetWithOut", rspFunc);
 
             UniAttribute rspAttr = new UniAttribute();
             rspAttr.setEncodeName(StandardCharsets.UTF_8);
-            if (wupVersion == TarsHelper.VERSION3) {
+            if (tupVersion == TarsHelper.VERSION3) {
                 rspAttr.useVersion3();
                 rspAttr.decodeVersion3(rspBody);
             } else {
@@ -831,7 +831,7 @@ public class TarsConnectionLifecycleTest {
             }
 
             assertEquals("hello-" + name, rspAttr.getByClass("", ""));
-            assertEquals("out-WUP-" + name, rspAttr.getByClass("outMsg", ""));
+            assertEquals("out-TUP-" + name, rspAttr.getByClass("outMsg", ""));
         }
     }
 }

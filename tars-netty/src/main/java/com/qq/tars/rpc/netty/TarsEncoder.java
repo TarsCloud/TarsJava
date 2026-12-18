@@ -23,6 +23,7 @@ import com.qq.tars.protocol.tars.TarsOutputStream;
 import com.qq.tars.protocol.tars.TarsStructBase;
 import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import com.qq.tars.rpc.protocol.tars.TarsPacketHeader;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
 import com.qq.tars.rpc.protocol.tup.UniAttribute;
@@ -126,14 +127,8 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
             TarsOutputStream os = new TarsOutputStream(out);
             os.setServerEncoding(this.charset);
             out.writeInt(0);
-            os.write(request.getVersion(), 1);
-            os.write(request.getPacketType(), 2);
-            os.write(request.getMessageType(), 3);
-            os.write(request.getRequestId(), 4);
-            String servantName = request.getServantName();
-            os.write(servantName != null ? servantName : "", 5);
-            String functionName = request.getFunctionName();
-            os.write(functionName != null ? functionName : "", 6);
+            TarsPacketHeader.writeRequest(os, request.getVersion(), request.getPacketType(),
+                    request.getMessageType(), request.getRequestId(), request.getServantName(), request.getFunctionName());
 
             TarsBodyWriter bodyWriter = request.getBodyWriter();
             if (bodyWriter != null) {
@@ -147,9 +142,7 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                 }
             }
 
-            os.write(request.getTimeout(), 8);
-            writeStringMap(os, request.getContext(), 9);
-            writeStringMap(os, request.getStatus(), 10);
+            TarsPacketHeader.writeTrailer(os, request.getTimeout(), request.getContext(), request.getStatus());
 
             final int length = out.writerIndex() - startIdx;
             if (length > TarsHelper.PACKAGE_MAX_LENGTH || length <= 0) {
@@ -236,11 +229,11 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                 String functionName = response.getRequest() != null ? response.getRequest().getFunctionName() : "";
                 jos.write(servantName != null ? servantName : "", 5);
                 jos.write(functionName != null ? functionName : "", 6);
-                byte[] wupData = response.getData();
-                if (wupData == null) {
-                    wupData = encodeEmptyWup(version);
+                byte[] tupData = response.getData();
+                if (tupData == null) {
+                    tupData = encodeEmptyTup(version);
                 }
-                jos.write(wupData, 7);
+                jos.write(tupData, 7);
                 jos.write(response.getTimeout(), 8);
                 if (response.getContext() != null) {
                     jos.write(response.getContext(), 9);
@@ -292,7 +285,7 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
         out.setInt(startIdx, dataLength);
     }
 
-    private byte[] encodeEmptyWup(short version) {
+    private byte[] encodeEmptyTup(short version) {
         UniAttribute unaOut = new UniAttribute();
         unaOut.setEncodeName(charset);
         if (version == TarsHelper.VERSION3) {

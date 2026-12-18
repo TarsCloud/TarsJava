@@ -4,9 +4,10 @@
 *.iws
 .gradle/
 **/build/
+**/target/
+.factorypath
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
-!tools/tarsc-bin/**
 .settings/
 .project
 .classpath

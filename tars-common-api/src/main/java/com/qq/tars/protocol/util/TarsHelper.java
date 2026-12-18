@@ -21,6 +21,7 @@ import com.qq.tars.common.support.Holder;
 import com.qq.tars.common.util.Constants;
 import com.qq.tars.protocol.annotation.Servant;
 import com.qq.tars.protocol.tars.TarsStructBase;
+import com.qq.tars.rpc.protocol.tars.TarsPacketHeader;
 import com.qq.tars.protocol.tars.annotation.TarsCallback;
 import com.qq.tars.protocol.tars.annotation.TarsStruct;
 
@@ -29,20 +30,20 @@ import java.util.Map;
 
 public class TarsHelper {
 
-    public final static int PACKAGE_MAX_LENGTH = 10 * 1024 * 1024;
-    public final static int HEAD_SIZE = 4;
+    public final static int PACKAGE_MAX_LENGTH = TarsPacketHeader.MAX_LENGTH;
+    public final static int HEAD_SIZE = TarsPacketHeader.LENGTH_BYTES;
 
     ////////////////////////////////////////////////////////////////
     // Protocol version constants
-    public static final short VERSION = 0x01;
+    public static final short VERSION = TarsPacketHeader.VERSION;
     public static final short VERSION2 = 0x02;
     public static final short VERSION3 = 0x03;
     public static final short VERSIONJSON = 0x05;
 
     ////////////////////////////////////////////////////////////////
     // Packet type constants
-    public static final byte NORMAL = 0x00;
-    public static final byte ONEWAY = 0x01;
+    public static final byte NORMAL = TarsPacketHeader.NORMAL;
+    public static final byte ONEWAY = TarsPacketHeader.ONEWAY;
 
     ////////////////////////////////////////////////////////////////
     // Tars return codes

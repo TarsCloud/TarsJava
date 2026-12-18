@@ -1,3 +1,5 @@
+> For TarsJava 2.0 see [Gradle and tarsc](tarsc.md). Maven commands below apply to projects using the legacy plugin.
+
 # Tars Service Tutorials
 
 This tutorial provides Java developers with basic development guidelines for Spring, Spring Boot and Spring Cloud of Tars, including the following aspects:

@@ -55,6 +55,31 @@ import static org.junit.Assert.fail;
  * Wire-format, codec, and TCP framing tests ported from TarsCpp {@code unit-test/rpc/test_response_decode.cpp}.
  */
 public class TarsCodecAndFramingTest {
+    @Test
+    public void disconnectOnlyFailsTicketsOnThatChannel() {
+        EmbeddedChannel first = new EmbeddedChannel();
+        EmbeddedChannel second = new EmbeddedChannel();
+        TarsServantRequest request = new TarsServantRequest();
+        TicketFeature old = TicketFeature.createFeature(first, request, 5000);
+        TicketFeature other = TicketFeature.createFeature(second, new TarsServantRequest(), 5000);
+        try {
+            TicketFeature.failChannelFeatures(first, new java.io.IOException("disconnected"));
+            assertTrue(old.isCompletedExceptionally());
+            assertNull(TicketFeature.getFeature(old.getId()));
+            assertFalse(other.isDone());
+            assertSame(other, TicketFeature.getFeature(other.getId()));
+
+            TicketFeature replacement = TicketFeature.createFeature(second, request, 5000);
+            old.cancel();
+            assertSame(replacement, TicketFeature.getFeature(old.getId()));
+        } finally {
+            TicketFeature.removeFeature(old.getId());
+            other.cancel();
+            first.finishAndReleaseAll();
+            second.finishAndReleaseAll();
+        }
+    }
+
 
     public static class SampleStruct extends TarsStructBase {
         private static final SampleStruct CACHE_CHILD = new SampleStruct();

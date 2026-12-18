@@ -1,19 +1,17 @@
 package com.qq.tars.client.rpc;
 
 import io.netty.channel.Channel;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 
-public class TicketFeature extends CompletableFuture<Response> {
+public class TicketFeature extends CompletableFuture<Response> implements PendingRequests.Entry<Channel> {
     public static final int DEFAULT_TICKET_NUMBER = -1;
     private Response response = null;
     private final Request request;
     private final Channel channel;
     private final int id;
     protected long timeout = 1000;
-    private static final Map<Integer, TicketFeature> featureMap = new ConcurrentHashMap<>(1024);
+    private static final PendingRequests<Channel, TicketFeature> featureMap = new PendingRequests<>(1024);
     Future<?> timeoutFuture;
 
     public Future<?> getTimeoutFuture() {
@@ -30,7 +28,7 @@ public class TicketFeature extends CompletableFuture<Response> {
         this.timeout = timeout;
         this.channel = channel;
         this.id = request.getRequestId();
-        featureMap.put(this.id, this);
+        featureMap.register(this.id, this);
     }
 
 
@@ -47,17 +45,11 @@ public class TicketFeature extends CompletableFuture<Response> {
     }
 
     public static void failChannelFeatures(Channel channel, Throwable cause) {
-        if (channel == null) {
-            return;
-        }
-        featureMap.entrySet().removeIf(entry -> {
-            TicketFeature feature = entry.getValue();
-            if (feature != null && feature.getChannel() == channel) {
-                feature.completeExceptionally(cause);
-                return true;
-            }
-            return false;
-        });
+        featureMap.failChannel(channel, cause);
+    }
+
+    @Override public void fail(Throwable cause) {
+        if (featureMap.remove(id, this)) completeExceptionally(cause);
     }
 
     public void received(Response response) {

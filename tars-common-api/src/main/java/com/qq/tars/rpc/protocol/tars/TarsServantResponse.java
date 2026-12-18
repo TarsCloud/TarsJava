@@ -25,7 +25,7 @@ import com.qq.tars.rpc.protocol.ServantResponse;
 import java.nio.charset.Charset;
 import java.util.Map;
 
-public class TarsServantResponse extends ServantResponse implements java.io.Serializable {
+public class TarsServantResponse extends ServantResponse implements java.io.Serializable, TarsPacketHeader.Response {
     private static final long serialVersionUID = 3163555867604946654L;
     private short version;
     private byte packetType;

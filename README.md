@@ -8,14 +8,14 @@
 |---|---|
 | Homepage | [tarscloud.org](https://tarscloud.org) |
 | 中文文档 | [README.zh.md](./README.zh.md) |
-| IDL Compiler (`tarsc`) | [tools/protoc](./tools/protoc) |
+| IDL Compiler (`tarsc`) | [tarsc.lock](./tarsc.lock) |
 | 4×4 Cross-Language Interop | [interop](./interop) |
 
 ---
 
 ## Key Features
 
-- **Zero-Reflection Static Codegen (`tarsc`)**: The built-in Go IDL compiler (`tools/protoc`, with prebuilt 5-platform binaries in `tools/tarsc-bin/`) generates:
+- **Zero-reflection static code generation** uses the locked host tarsc to generate the following code.
   - `TarsStructBase` structs with direct `writeTo` / `readFrom` / `newInit()` codecs;
   - Server-side `XxxServantDispatcher` (`switch (funcName)`) wired automatically via `XxxServant._tarsDispatcher()`;
   - Client-side `XxxPrxProxy` (`XxxPrx.PROXY`) for sync, `async_*` (typed direct callback invocation), and `promise_*` (`CompletableFuture`) calls — **no `Proxy.newProxyInstance`, no `MethodHandles.unreflect`, no `AnalystManager`, no `BeanAccessor`/`Unsafe`**.
@@ -30,9 +30,10 @@
 
 ## Requirements
 
+[Using a shared tarsc with Gradle and Kotlin](docs-en/tarsc.md)
+
 - **JDK 21+** (for GraalVM Native Image builds: **Oracle GraalVM JDK 21+** or **GraalVM JDK 25+**)
 - **Gradle Wrapper** (`./gradlew`, bundles Gradle `8.14.9`)
-- *(Optional)* **Go 1.22+** — only required if modifying `tools/protoc` (prebuilt binaries for `darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, and `windows-amd64` are shipped in `tools/tarsc-bin/`)
 
 ---
 
@@ -40,6 +41,8 @@
 
 | Module / Directory | Description |
 |---|---|
+| [`tars-codec`](tars-codec/README.md) | Standalone Java 8 codec for Java, Kotlin and Android, with no third-party runtime dependencies. RPC applications should keep tars-common-api and omit this separate JAR |
+| [`tars-android`](tars-android/README.md) | Lightweight Android RPC client with concurrent calls over one TCP connection. Depends only on tars-codec. Use tars2android --client to generate proxies |
 | `tars-common-api` | Protocol codec (`TarsInputStream` / `TarsOutputStream` / `TarsStructBase`), static RPC contracts (`TarsServantDispatcher`, `TarsProxyInvoker`, `TarsProxyDescriptor`, `AbstractTarsProxy`), Push Callback API, unified `Transport` & `DnsResolver` interfaces |
 | `tars-netty` | Netty 4.2 zero-copy transport, `TarsEncoder`/`TarsDecoder`, `NettyDnsResolver`, native transport selector, and built-in GraalVM runtime-init metadata |
 | `core` (`:tars-core`) | Client (`Communicator`, `ObjectProxy`, `TarsInvoker`, load balancing), Server (`TarsNativeServer`, `Server`, `TarsServantProcessor`, `PushServer`), and regenerated zero-reflection system protocols (`AdminF`, `QueryF`, `ConfigF`, `LogF`, `NodeF`, `NotifyF`, `PropertyF`, `StatF`) |
@@ -50,7 +53,7 @@
 | `spring/tars-spring-cloud-starter` | Spring Cloud 5.1 integration (Eureka service registration & discovery) |
 | `spring/tars-http-extension` | Spring WebMVC HTTP interceptor & Tars stat reporting |
 | `buildSrc` | Gradle convention plugins: `id("tars-idl")` and `id("tars-native")` |
-| `tools/protoc` & `tools/tarsc-bin` | Go-based Tars IDL compiler (`tarsc`) source and prebuilt 5-platform binaries |
+| `tarsc.lock` | Compiler version and checksums for seven platforms |
 | `examples/` | Standalone native examples (`tars-native-server`, `tars-native-client`), Spring Boot 4.2 native example (`tars-native-spring-server`), quickstart, stress, and Spring Boot/Cloud examples |
 | `interop/` | 4×4 cross-language interoperability suite (Java JVM/Native, C++, Go, Rust) |
 
@@ -355,3 +358,12 @@ To deploy a full Tars control plane (`TarsFramework` + `TarsWeb` + `tars-node`) 
 ## License
 
 TarsJava is licensed under the [BSD 3-Clause License](./LICENSE.TXT).
+
+
+### Install the IDL compiler
+
+Before generating code, run `sh scripts/install-tarsc.sh` or `.\scripts\install-tarsc.ps1` in Windows PowerShell. The installer verifies the host tool against `tarsc.lock` and shares it through `~/.tars/versions` or `TARSC_CACHE_DIR`. For offline use, pass `--assets DIRECTORY` (PowerShell `-Assets DIRECTORY`) with the matching ZIP.
+
+## TARS v1 Push Callback
+
+Java, Kotlin and Android share `PushCallback.typed`. Register `PushCallback.typed(PushNotice::new, this::onNotice)` with setPushCallback and send the generated notice.toByteArray() with PushHelper. See [tars-android](tars-android/README.md) for queue and connection lifecycle details.
