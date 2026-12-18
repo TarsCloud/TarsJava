@@ -1,27 +1,48 @@
+name: Sync to Gitee
 on:
   push:
-    branches:
-      - master
-    tags:
-      - "*"
+    branches: [master]
+    tags: ['*']
+  workflow_dispatch:
 
-name: Sync to Gitee
+permissions:
+  contents: read
+concurrency:
+  group: gitee-sync
+  cancel-in-progress: false
+
 jobs:
   run:
-    name: Run
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@v6
-      - name: Mirror Github to Gitee
-        uses: Yikun/hub-mirror-action@ec47170fa9d126a4bee5a1ab9359845bb1395248 # v1.5
+      - uses: actions/checkout@v6
         with:
-          src: github/TarsCloud
-          dst: gitee/TarsCloud
-          dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
-          dst_token: ${{ secrets.GITEE_TOKEN }}
-          account_type: org
-          timeout: 600
-          debug: false
-          force_update: true
-          static_list: "TarsJava"
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sync release tags and master to Gitee
+        env:
+          GITEE_KEY: ${{ secrets.GITEE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s\n' "$GITEE_KEY" > "$tmp/key"
+          unset GITEE_KEY
+          echo 'gitee.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEKxHSJ7084RmkJ4YdEi5tngynE8aZe2uEoVVsB/OvYN' > "$tmp/hosts"
+          export GIT_SSH_COMMAND="ssh -i $tmp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$tmp/hosts -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+          git remote add gitee git@gitee.com:TarsCloud/TarsJava.git
+          git ls-remote --refs gitee > "$tmp/before"
+          git for-each-ref --sort=version:refname --format='%(objectname)%09%(refname)' refs/tags > "$tmp/expected"
+          git show-ref --verify refs/heads/master | tr ' ' '\t' >> "$tmp/expected"
+          while read -r sha ref; do
+            if grep -Fqx "$sha"$'\t'"$ref" "$tmp/before"; then continue; fi
+            echo "Sync $ref"
+            timeout 12m git push --progress gitee "$ref:$ref"
+          done < "$tmp/expected"
+          git ls-remote --refs gitee > "$tmp/after"
+          while IFS= read -r entry; do
+            grep -Fqx "$entry" "$tmp/after" || { echo "Missing $entry"; exit 1; }
+          done < "$tmp/expected"
