@@ -173,6 +173,13 @@ public class TarsServantProcessor implements Processor {
         } else {
             bodyIn = TarsInputStream.fromSlice(Unpooled.EMPTY_BUFFER);
         }
+        NamedArguments named = null;
+        if (request.getVersion() != TarsHelper.VERSION) {
+            named = NamedArguments.forRequest(dispatcher.apiClass(), request, charset);
+            bodyIn = named.decode(bodyIn.toByteArray());
+            Context<?, ?> context = ContextManager.getContext();
+            if (context != null) context.setAttribute(NamedArguments.class.getName(), named);
+        }
         bodyIn.setServerEncoding(charset);
 
         TarsBodyWriter writer = skeleton != null
@@ -183,7 +190,11 @@ public class TarsServantProcessor implements Processor {
                     "no func[" + request.getFunctionName() + "] on servant[" + request.getServantName() + "]");
         }
         if (!response.isAsyncMode()) {
-            response.setBodyWriter(writer);
+            if (named == null) {
+                response.setBodyWriter(writer);
+            } else {
+                response.setData(named.encode(writer));
+            }
         }
     }
 

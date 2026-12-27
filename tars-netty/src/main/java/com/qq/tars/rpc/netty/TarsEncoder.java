@@ -235,12 +235,16 @@ public class TarsEncoder extends MessageToByteEncoder<Object> {
                 }
                 jos.write(tupData, 7);
                 jos.write(response.getTimeout(), 8);
-                if (response.getContext() != null) {
-                    jos.write(response.getContext(), 9);
+                writeStringMap(jos, response.getContext(), 9);
+                Map<String, String> status = response.getStatus();
+                if (response.getRet() != TarsHelper.SERVERSUCCESS) {
+                    status = status == null ? new java.util.HashMap<>() : new java.util.HashMap<>(status);
+                    status.put("STATUS_RESULT_CODE", Integer.toString(response.getRet()));
+                    if (response.getRemark() != null) {
+                        status.put("STATUS_RESULT_DESC", response.getRemark());
+                    }
                 }
-                if (response.getStatus() != null) {
-                    jos.write(response.getStatus(), 10);
-                }
+                writeStringMap(jos, status, 10);
             } else if (version == TarsHelper.VERSIONJSON) {
                 jos.write(response.getRequestId(), 3);
                 jos.write(response.getMessageType(), 4);

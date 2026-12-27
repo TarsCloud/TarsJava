@@ -19,6 +19,8 @@ package com.qq.tars.server.core;
 import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.protocol.tars.TarsServantRequest;
 import com.qq.tars.rpc.protocol.tars.TarsServantResponse;
+import com.qq.tars.rpc.protocol.tars.TarsBodyWriter;
+import io.netty.channel.Channel;
 import java.util.logging.Logger;
 
 import java.io.IOException;
@@ -43,7 +45,7 @@ public final class AsyncContext {
 
     private ServantHomeSkeleton getCapHomeSkeleton() {
         AppContext appContext = AppContextManager.getInstance().getAppContext();
-        return appContext.getCapHomeSkeleton(this.context.request().getServantName());
+        return appContext == null ? null : appContext.getCapHomeSkeleton(this.context.request().getServantName());
     }
 
     @SuppressWarnings("unchecked")
@@ -63,14 +65,24 @@ public final class AsyncContext {
         return this.context;
     }
 
+    private void complete(TarsServantResponse response) {
+        response.asyncCallEnd();
+        // Netty skips responses in async mode. A named response already owns
+        // its encoded bytes and no longer needs the released request body.
+        if (response.getVersion() != TarsHelper.VERSION && response.getPacketType() != TarsHelper.ONEWAY) {
+            Channel channel = context.getAttribute(Context.INTERNAL_SESSION_DATA);
+            channel.writeAndFlush(response);
+        }
+        ServantHomeSkeleton skeleton = getCapHomeSkeleton();
+        if (skeleton != null) skeleton.postInvokeCapHomeSkeleton();
+    }
+
     public void writeException(Throwable ex) throws IOException {
         TarsServantResponse response = this.context.response();
         response.setRet(TarsHelper.SERVERUNKNOWNERR);
         response.setCause(ex);
         response.setResult(null);
-        response.asyncCallEnd();
-
-        getCapHomeSkeleton().postInvokeCapHomeSkeleton();
+        complete(response);
         Long startTime = this.context.getAttribute(Context.INTERNAL_START_TIME);
         TarsServantProcessor.printServiceFlowLog(flowLogger, this.context.request(), response.getRet(), (System.currentTimeMillis() - startTime), ex.toString());
 
@@ -78,12 +90,22 @@ public final class AsyncContext {
 
     public void writeResult(Object result) throws IOException {
         TarsServantResponse response = this.context.response();
+        NamedArguments named = context.getAttribute(NamedArguments.class.getName());
+        if (named != null) {
+            try {
+                // A body writer can provide the return value and all out tags.
+                TarsBodyWriter writer = result instanceof TarsBodyWriter body ? body
+                        : os -> { if (result != null) os.write(result, 0); };
+                response.setData(named.encode(writer));
+            } catch (Exception e) {
+                writeException(e);
+                return;
+            }
+        }
         response.setRet(TarsHelper.SERVERSUCCESS);
         response.setCause(null);
         response.setResult(result);
-        response.asyncCallEnd();
-
-        getCapHomeSkeleton().postInvokeCapHomeSkeleton();
+        complete(response);
         Long startTime = this.context.getAttribute(Context.INTERNAL_START_TIME);
         TarsServantProcessor.printServiceFlowLog(flowLogger, this.context.request(), response.getRet(), (System.currentTimeMillis() - startTime), "");
     }
