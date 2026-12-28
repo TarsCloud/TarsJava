@@ -1,7 +1,7 @@
 name: tarsc compatibility
 on:
   push:
-    branches: [codex/tarsc-v1]
+    branches: [master, main, codex/tarsc-v1]
 
 permissions:
   contents: read
@@ -21,4 +21,6 @@ jobs:
       - name: Verify compatibility
         shell: bash
         run: |
-          ./gradlew --no-daemon :interop:compileJava :interop:checkKotlinRpc :tars-codec:jar :tars-android:jar
+          ./gradlew --no-daemon :interop:compileJava :interop:checkKotlinRpc \
+            :tars-codec:jar :tars-android:jar :tars-codec:test :tars-android:test \
+            :tars-common-api:test :tars-netty:test :tars-core:test :tars-plugins:test

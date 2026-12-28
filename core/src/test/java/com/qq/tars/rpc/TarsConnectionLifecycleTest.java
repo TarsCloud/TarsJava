@@ -24,6 +24,8 @@ import com.qq.tars.client.push.PushCallback;
 import com.qq.tars.common.support.Endpoint;
 import com.qq.tars.common.support.Holder;
 import com.qq.tars.protocol.tars.TarsInputStream;
+import com.qq.tars.protocol.tars.annotation.TarsHolder;
+import com.qq.tars.protocol.tars.annotation.TarsMethodParameter;
 import com.qq.tars.protocol.util.TarsHelper;
 import com.qq.tars.rpc.netty.NettyServerChannel;
 import com.qq.tars.rpc.netty.NettyTransporterFactory;
@@ -94,7 +96,8 @@ public class TarsConnectionLifecycleTest {
 
         String slow(int sleepMs);
 
-        String greetWithOut(String name, Holder<String> outMsg);
+        String greetWithOut(@TarsMethodParameter(name = "name") String name,
+                            @TarsHolder(name = "outMsg") Holder<String> outMsg);
 
         String registerPush(String tag);
 
@@ -129,40 +132,7 @@ public class TarsConnectionLifecycleTest {
         @Override
         public TarsBodyWriter dispatch(TarsServantRequest req, TarsInputStream is,
                                        TarsServantResponse resp, Charset charset) {
-            short ver = req.getVersion();
-            if (ver == TarsHelper.VERSION2 || ver == TarsHelper.VERSION3) {
-                if (!"greetWithOut".equals(req.getFunctionName())) {
-                    return TarsServantDispatcher.NO_FUNC;
-                }
-                UniAttribute unaIn = new UniAttribute();
-                unaIn.setEncodeName(charset);
-                byte[] reqData = req.getData() != null ? req.getData() : new byte[0];
-                if (ver == TarsHelper.VERSION3) {
-                    unaIn.useVersion3();
-                    unaIn.decodeVersion3(reqData);
-                } else {
-                    unaIn.setNewDataNull();
-                    unaIn.decodeVersion2(reqData);
-                }
-                String name = unaIn.getByClass("name", "");
-                Holder<String> outMsg = new Holder<>("");
-                String ret = impl.greetWithOut(name, outMsg);
-                UniAttribute unaOut = new UniAttribute();
-                unaOut.setEncodeName(charset);
-                if (ver == TarsHelper.VERSION3) {
-                    unaOut.useVersion3();
-                } else {
-                    unaOut.setNewDataNull();
-                }
-                if (ret != null) {
-                    unaOut.put(TarsHelper.STAMP_STRING, ret);
-                }
-                if (outMsg.value != null) {
-                    unaOut.put("outMsg", outMsg.value);
-                }
-                resp.setData(unaOut.encode());
-                return null;
-            }
+            // TarsServantProcessor translates named TUP parameters to positional tags.
             switch (req.getFunctionName()) {
                 case "echo": {
                     String msg = is.readString(1, false);
