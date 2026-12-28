@@ -44,7 +44,8 @@ graalvmNative {
 }
 
 val compilerRoot = rootProject.projectDir
-val external = providers.provider { TarscLocator.select(compilerRoot) }
+val tarscOffline = gradle.startParameter.isOffline
+val external = providers.provider { TarscLocator.select(compilerRoot, ensure = true, offline = tarscOffline) }
 
 tasks.named<Test>("test") {
     inputs.file(external)

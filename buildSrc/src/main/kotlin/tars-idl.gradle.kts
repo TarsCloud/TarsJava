@@ -25,9 +25,10 @@ tarsIdlExtension.mode.convention("all")
 tarsIdlExtension.outputDir.convention(layout.buildDirectory.dir("generated-src/tars/java"))
 
 val compilerRoot = rootProject.projectDir
+val tarscOffline = gradle.startParameter.isOffline
 val compilerInputs = tarsIdlExtension.idlDir.asFileTree.matching { include("**/*.tars") }
 val externalTarsc = providers.provider {
-    if (compilerInputs.isEmpty) null else TarscLocator.select(compilerRoot)
+    if (compilerInputs.isEmpty) null else TarscLocator.select(compilerRoot, ensure = true, offline = tarscOffline)
 }
 val generateTarsJava = tasks.register<GenerateTarsJavaTask>("generateTarsJava") {
     group = "build"

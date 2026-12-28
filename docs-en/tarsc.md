@@ -2,10 +2,12 @@
 
 Use JDK 21 and the Gradle wrapper from the checkout. Gradle verifies the host compiler against tarsc.lock and needs no Go toolchain for generation.
 
+Generation tasks install tarsc on demand when IDL inputs exist. `checkTarsc` only checks local tools. Gradle `--offline` prevents downloads and `TARSC_AUTO_INSTALL=0` disables automatic installation.
+
 ```bash
 set -e
 unset TARSC_EXECUTABLE TARSC_BIN
-sh scripts/install-tarsc.sh
+./gradlew :interop:generateTarsJava
 ./gradlew checkTarsc
 ./gradlew :interop:compileJava :examples:tars-native-client:compileJava :examples:tars-native-server:compileJava
 ./gradlew :interop:checkKotlinRpc

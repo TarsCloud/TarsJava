@@ -2,10 +2,12 @@
 
 在 Java 仓库根目录使用 JDK 21 和 Gradle Wrapper。默认使用项目锁校验本机编译器，生成代码不需要 Go。
 
+有 IDL 输入时，生成任务按需安装编译器。`checkTarsc` 只检查本机。Gradle 的 `--offline` 会禁止下载，`TARSC_AUTO_INSTALL=0` 会禁用自动安装。
+
 ```bash
 set -e
 unset TARSC_EXECUTABLE TARSC_BIN
-sh scripts/install-tarsc.sh
+./gradlew :interop:generateTarsJava
 ./gradlew checkTarsc
 ./gradlew :interop:compileJava :examples:tars-native-client:compileJava :examples:tars-native-server:compileJava
 ./gradlew :interop:checkKotlinRpc

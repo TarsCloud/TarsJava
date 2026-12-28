@@ -21,5 +21,4 @@ jobs:
       - name: Verify compatibility
         shell: bash
         run: |
-          sh scripts/install-tarsc.sh
           ./gradlew --no-daemon :interop:compileJava :interop:checkKotlinRpc :tars-codec:jar :tars-android:jar

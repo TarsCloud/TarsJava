@@ -46,17 +46,25 @@ abstract class TarsIdlExtension {
 }
 
 object TarscLocator {
-    fun select(root: File): File {
+    fun select(root: File, ensure: Boolean = false, offline: Boolean = false): File {
         val scripts = root.resolve("scripts")
         val command = if (File.separatorChar == '\\') {
             listOf("powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-                scripts.resolve("install-tarsc.ps1").path, "-Resolve")
+                scripts.resolve("install-tarsc.ps1").path, if (ensure) "-Ensure" else "-Resolve")
         } else {
-            listOf("sh", scripts.resolve("install-tarsc.sh").path, "--resolve")
+            listOf("sh", scripts.resolve("install-tarsc.sh").path, if (ensure) "--ensure" else "--resolve")
         }
-        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val builder = ProcessBuilder(command)
+        if (offline) builder.environment()["TARSC_OFFLINE"] = "1"
+        val process = builder.start()
+        // The installer prints diagnostics on stderr and only the path on stdout.
+        val diagnostics = java.util.concurrent.CompletableFuture.supplyAsync {
+            process.errorStream.bufferedReader().use { it.readText().trimEnd() }
+        }
         val result = process.inputStream.bufferedReader().use { it.readText().trimEnd() }
-        if (process.waitFor() != 0) throw GradleException(result)
+        val status = process.waitFor()
+        val message = diagnostics.get()
+        if (status != 0) throw GradleException("Cannot resolve host tarsc: $message")
         val tool = File(result)
         if (!tool.isAbsolute || !tool.isFile || !tool.canExecute()) {
             throw GradleException("Invalid tarsc path: $result")
